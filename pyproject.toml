@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Place numbered images on a voice-over timeline using the script, export to CapCut or MP4."
 readme = "README.md"
 requires-python = ">=3.10"
+license = {text = "MIT"}
 dependencies = [
     "faster-whisper==1.2.1",
     "python-docx==1.2.0",
@@ -18,12 +19,16 @@ dependencies = [
     "Pillow==12.3.0",
     "pydantic==2.14.0",
     "typer==0.27.3",
+    "rich==15.0.0",
     "PyYAML==6.0.3",
     "tqdm==4.70.1",
 ]
 
+[project.urls]
+Repository = "https://github.com/muhammadikram56/Single-Click-Video-Editor-"
+
 [project.optional-dependencies]
-ui = ["streamlit==1.65.0"]
+ui = ["streamlit==1.65.0", "pandas==3.0.6"]
 ocr = ["pytesseract==0.3.13"]
 whisperx = ["whisperx"]
 dev = ["pytest==9.1.1"]

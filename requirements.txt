@@ -8,11 +8,13 @@ imageio-ffmpeg==0.6.0   # bundled ffmpeg binary, used when ffmpeg is not on PATH
 Pillow==12.3.0
 pydantic==2.14.0
 typer==0.27.3
+rich==15.0.0
 PyYAML==6.0.3
 tqdm==4.70.1
 
 # Review UI
 streamlit==1.65.0
+pandas==3.0.6
 
 # Tests
 pytest==9.1.1

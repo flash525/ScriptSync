@@ -26,7 +26,8 @@ Everything runs locally. No API keys are needed. Only the Whisper model is downl
 Install **Python 3.10 or newer** from python.org. On Windows, tick *"Add python.exe to PATH"* during setup.
 
 ```powershell
-cd D:\ScriptSync
+git clone https://github.com/muhammadikram56/Single-Click-Video-Editor-.git
+cd Single-Click-Video-Editor-
 python -m venv .venv
 .\.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -e ".[ui]"              # or: pip install -r requirements.txt
@@ -101,7 +102,7 @@ scriptsync export .\output\timeline.json --target capcut     # or mp4, srt
 `export` never re-transcribes. If an edit you make leaves small gaps or overlaps, they are repaired automatically: each image runs until the next one starts.
 
 ### Website (recommended)
-Double-click **`Start ScriptSync.bat`**, or run `scriptsync ui`. The website opens in your browser at http://localhost:8501. Keep the black window open while you use it.
+On Windows, double-click **`Start ScriptSync.bat`** (it opens http://localhost:8502), or run `scriptsync ui` on any system (it opens http://localhost:8501). Keep the terminal window open while you use it.
 
 1. **Upload** the voice-over, the script and all the images, then press **Match images to the voice**.
 2. **Scene player:** press **Play**. Each image appears exactly while its script part is spoken, and the current script line is shown under the image.
@@ -181,7 +182,7 @@ Times are converted to CapCut microseconds **once per boundary**, and the same i
 
 ## 7. Known limitations
 
-* **CapCut format changes.** The draft is written with pyJianYingDraft 0.3.0. It has been tested to produce valid drafts, but CapCut changes its format often. With CapCut 9.6 (the installed version), `draft_content.json` is still plain JSON, which this approach needs. If a future CapCut version encrypts drafts or refuses to open them, use the MP4 export or `parts.srt`.
+* **CapCut format changes.** The draft is written with pyJianYingDraft 0.3.0. It has been tested to produce valid drafts, but CapCut changes its format often. As of CapCut 9.6, `draft_content.json` is still plain JSON, which this approach needs. If a future CapCut version encrypts drafts or refuses to open them, use the MP4 export or `parts.srt`.
 * **CapCut must be restarted** to see a new draft. A few versions only list drafts that are in their index; see `--register` below.
 * **Numbers and abbreviations** read differently from how they are written ("twenty" vs "20", "Dr." vs "doctor") lower the confidence slightly. This is usually harmless.
 * **Large changes made while recording** (ad-libbed paragraphs, reordered parts) cause interpolated or low-confidence parts. Fix them in the review screen.
@@ -233,6 +234,14 @@ scriptsync/
   media.py          ffmpeg discovery, audio duration
   exporters/        capcut.py, ffmpeg_render.py, srt.py
   review_ui.py      Streamlit review screen
+  scene_player.py   scene-by-scene player component for the review screen
+  preview.py        browser-friendly audio and frames for the player
 tests/              unit, CLI, UI and integration tests
-samples/            30-second sample project + generator
+samples/            short sample project + generator
 ```
+
+---
+
+## License
+
+[MIT](LICENSE). ScriptSync is an independent project and is not affiliated with CapCut.
