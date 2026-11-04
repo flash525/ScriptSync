@@ -1,0 +1,22 @@
+# Core (same pins as pyproject.toml)
+faster-whisper==1.2.1
+av==15.1.0              # faster-whisper 1.2.1 breaks with av>=16
+python-docx==1.2.0
+rapidfuzz==3.14.6
+pyJianYingDraft==0.3.0
+imageio-ffmpeg==0.6.0   # bundled ffmpeg binary, used when ffmpeg is not on PATH
+Pillow==12.3.0
+pydantic==2.14.0
+typer==0.27.3
+PyYAML==6.0.3
+tqdm==4.70.1
+
+# Review UI
+streamlit==1.65.0
+
+# Tests
+pytest==9.1.1
+
+# Optional extras (install manually if wanted)
+# pytesseract==0.3.13   # OCR fallback for images without a number in the file name (needs Tesseract installed)
+# whisperx              # forced alignment refinement (installs PyTorch, large download)

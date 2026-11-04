@@ -1,0 +1,49 @@
+# Copy to config.yaml (in the folder you run scriptsync from) and edit.
+# Every setting is optional. Command-line flags override this file; SCRIPTSYNC_<NAME>
+# environment variables (or a .env file) override it too, e.g. SCRIPTSYNC_MODEL=small.en
+
+# --- Script -------------------------------------------------------------
+parts_mode: heading          # heading ("Part 1:", "Scene 2", "3."), paragraph, separator
+separator: "---"             # used when parts_mode: separator
+# heading_regex: '^##\s*(\d+)'   # custom heading pattern, group 1 = part number
+
+# --- Transcription ------------------------------------------------------
+language: en                 # en, ur, hi, ar ... or auto
+model: medium                # tiny, base, small, medium, large-v3; English-only: small.en, medium.en
+device: auto                 # auto, cpu, cuda
+compute_type: auto           # auto -> float16 on GPU, int8 on CPU
+beam_size: 5
+vad_filter: true
+use_cache: true              # reuse <audio>.<model>.<lang>.words.json next to the audio
+
+# --- Alignment ----------------------------------------------------------
+confidence_threshold: 0.70   # parts below this are flagged "needs review"
+first_part_at_zero: true     # false = part 1 starts at the first spoken word
+anchor_words: 8              # words matched at the start/end of each part
+min_segment_seconds: 0.2
+use_whisperx: false          # refine with WhisperX forced alignment (pip install whisperx)
+
+# --- Images -------------------------------------------------------------
+missing_image: previous      # previous, black, error
+ocr_fallback: false          # read the number printed inside an image (pip install pytesseract)
+
+# --- Output -------------------------------------------------------------
+width: 1920
+height: 1080
+fps: 30
+fit_mode: fit                # fit, fill, blur-background
+
+# --- CapCut -------------------------------------------------------------
+# capcut_drafts_dir: 'C:\Users\you\AppData\Local\CapCut\User Data\Projects\com.lveditor.draft'
+copy_media_into_draft: true  # copy audio + images into the draft so moving the originals doesn't break it
+transitions: false
+transition_seconds: 0.5
+zoom: false
+zoom_amount: 0.08            # 8% Ken Burns zoom over each image
+subtitles: false
+subtitle_max_chars: 80
+
+# --- FFmpeg MP4 ---------------------------------------------------------
+video_crf: 20
+video_preset: veryfast
+audio_bitrate: 192k
