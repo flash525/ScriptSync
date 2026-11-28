@@ -23,7 +23,7 @@ T = TypeVar("T")
 
 COOLDOWN_LIMIT = 90.0      # seconds after a 429
 COOLDOWN_ERROR = 300.0     # seconds after other errors
-TIMEOUT = 150
+TIMEOUT = 75
 
 
 @dataclass
