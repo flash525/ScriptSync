@@ -1,0 +1,52 @@
+# Free models the enhancer may use, best first.
+# Every provider speaks the OpenAI-compatible /chat/completions API.
+# A provider is skipped when its key env var is empty. When a model fails
+# (429 limit, 5xx, timeout, bad key, unreadable answer) it cools down and the
+# next one is tried automatically. If every model fails, rules decide instead.
+#
+# vision: true  -> the model gets the scene pictures
+# vision: false -> the model gets only script text + measured picture facts
+# rpm           -> requests per minute allowed on the free tier (router waits)
+
+providers:
+  gemini:
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    key_env: GEMINI_API_KEY
+  mistral:
+    base_url: https://api.mistral.ai/v1
+    key_env: MISTRAL_API_KEY
+  cloudflare:
+    base_url: https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1
+    key_env: CLOUDFLARE_API_TOKEN
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    key_env: OPENROUTER_API_KEY
+  groq:
+    base_url: https://api.groq.com/openai/v1
+    key_env: GROQ_API_KEY
+  github:
+    base_url: https://models.github.ai/inference
+    key_env: GITHUB_MODELS_TOKEN
+  zhipu:
+    base_url: https://open.bigmodel.cn/api/paas/v4
+    key_env: ZHIPU_API_KEY
+  siliconflow:
+    base_url: https://api.siliconflow.cn/v1
+    key_env: SILICONFLOW_API_KEY
+
+models:
+  # --- see the pictures -------------------------------------------------
+  - { provider: gemini,      id: gemini-3.8-flash,                         vision: true,  rpm: 5 }
+  - { provider: gemini,      id: gemini-3.5-flash,                         vision: true,  rpm: 10 }
+  - { provider: mistral,     id: mistral-medium-latest,                    vision: true,  rpm: 2 }
+  - { provider: mistral,     id: mistral-small-latest,                     vision: true,  rpm: 2 }
+  - { provider: zhipu,       id: glm-4v-flash,                             vision: true,  rpm: 10 }   # Chinese, needs free Zhipu key
+  - { provider: siliconflow, id: Qwen/Qwen2.5-VL-32B-Instruct,             vision: true,  rpm: 10 }   # Chinese, needs SiliconFlow key
+  - { provider: cloudflare,  id: "@cf/meta/llama-4-scout-17b-16e-instruct", vision: true,  rpm: 20 }
+  - { provider: openrouter,  id: "google/gemma-4-31b-it:free",             vision: true,  rpm: 10 }
+  - { provider: gemini,      id: gemini-3.5-flash-lite,                    vision: true,  rpm: 15 }
+  # --- text only (Chinese models first) ----------------------------------
+  - { provider: groq,        id: qwen/qwen3.8-27b,                         vision: false, rpm: 20 }
+  - { provider: github,      id: deepseek/deepseek-v3-0324,                vision: false, rpm: 8 }
+  - { provider: openrouter,  id: "baidu/ernie-5.5-flash-preview:free",     vision: false, rpm: 10 }
+  - { provider: groq,        id: openai/gpt-oss-120b,                      vision: false, rpm: 20 }

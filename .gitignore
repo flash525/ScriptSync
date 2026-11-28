@@ -7,3 +7,7 @@ output/
 scriptsync/static/preview/
 config.yaml
 .env
+
+# local only
+/test-supermarket/
+Start ScriptSync Flash525 (E drive).bat

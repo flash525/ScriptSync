@@ -1,0 +1,148 @@
+name: Make video (cloud)
+
+# Runs completely on GitHub's servers — the laptop can be switched off after upload.
+# 1. ScriptSync makes the video exactly as before (unchanged code).
+# 2. The enhancer watches it (read-only) until the MP4 is finished.
+# 3. AI analyses the finished video and plans the edit; code renders the enhanced video.
+# 4. Both videos + report are published as a GitHub Release.
+
+on:
+  push:
+    paths:
+      - "jobs/**"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Folder name inside jobs/ (e.g. my-video)"
+        required: true
+      model:
+        description: "Whisper model (small.en for English, small for Urdu/Hindi)"
+        default: "small.en"
+      language:
+        description: "Voice language (en, ur, hi ... or auto)"
+        default: "en"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: make-video
+  cancel-in-progress: false
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.pick.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            list="${{ inputs.job }}"
+          else
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+              list=$(git ls-files jobs | cut -d/ -f2 | sort -u)
+            else
+              list=$(git diff --name-only "$before" "${{ github.sha }}" -- jobs | cut -d/ -f2 | sort -u)
+            fi
+          fi
+          ready=()
+          for j in $list; do
+            d="jobs/$j"
+            [ -d "$d" ] || continue
+            if ls "$d"/*.docx >/dev/null 2>&1 && ls "$d"/images/* >/dev/null 2>&1 && \
+               ls "$d"/*.{mp3,wav,m4a,aac,flac,ogg} >/dev/null 2>&1; then ready+=("$j"); else
+               echo "::warning::jobs/$j is missing voice, script.docx or images/ — skipped"; fi
+          done
+          json=$(printf '%s\n' "${ready[@]}" | python3 -c 'import json,sys;print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "jobs=$json" >> "$GITHUB_OUTPUT"
+          echo "Jobs to make: $json"
+
+  make:
+    needs: find
+    if: needs.find.outputs.jobs != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        job: ${{ fromJson(needs.find.outputs.jobs) }}
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GITHUB_MODELS_TOKEN: ${{ secrets.GITHUB_MODELS_TOKEN }}
+      ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
+      SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+      JOB: ${{ matrix.job }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install FFmpeg + ScriptSync (unchanged) + enhancer needs
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          pip install -q -r requirements.txt
+          pip install -q --no-deps -e .
+          pip install -q requests numpy PyYAML   # used by the enhancer
+
+      - name: Cache Whisper model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-${{ inputs.model || 'small.en' }}
+
+      - name: ScriptSync makes the video, AI watches, then enhances
+        shell: bash
+        run: |
+          d="jobs/$JOB"
+          audio=$(ls "$d"/*.{mp3,wav,m4a,aac,flac,ogg} 2>/dev/null | head -1)
+          script=$(ls "$d"/*.docx | head -1)
+          out="$d/output"
+          model="${{ inputs.model || 'small.en' }}"
+          lang="${{ inputs.language || 'en' }}"
+          if [ -f "$d/settings.txt" ]; then . "$d/settings.txt"; fi   # optional: model=small lang=ur
+          echo "audio=$audio script=$script model=$model lang=$lang cpus=$(nproc)"
+          # 1) the original tool, exactly as before
+          scriptsync run -a "$audio" -s "$script" -i "$d/images" -o "$out" -e mp4 -m "$model" -l "$lang" \
+            > scriptsync.log 2>&1 &
+          pid=$!
+          # 2) + 3) enhancer: observe only until the MP4 is complete, then analyse + render
+          python -m enhancer auto --audio "$audio" --out "$out" --pid $pid
+          wait $pid || { cat scriptsync.log; exit 1; }
+          tail -30 scriptsync.log
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          f="jobs/$JOB/output/enhanced/report.md"
+          [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"
+          s="jobs/$JOB/output/enhancer_status.json"
+          [ -f "$s" ] && { echo '### Observer'; echo '```'; cat "$s"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          true
+
+      - name: Publish videos as a Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          o="jobs/$JOB/output"
+          tag="video-$JOB-${{ github.run_number }}"
+          files=("$o"/enhanced/*_enhanced.mp4 "$o"/*.mp4 "$o"/*.srt "$o"/enhanced/report.md "$o"/enhanced/plan.json)
+          gh release create "$tag" "${files[@]}" --title "$JOB (run ${{ github.run_number }})" \
+            --notes-file "$o/enhanced/report.md"
