@@ -22,6 +22,7 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from enhancer import styles as STYLES  # noqa: E402
+from studio import voice as TTS  # noqa: E402
 
 JOBS = ROOT / "studio_jobs"
 PY = ROOT / ".venv" / "Scripts" / "python.exe"
@@ -33,6 +34,11 @@ STYLE_CARDS = {
     "subtle": ("🎞️", "Subtle", "Original colours, slow smooth camera, clean cuts. Best for storytelling."),
     "cinematic": ("🎬", "Cinematic", "Deeper camera moves, soft film look, a few dramatic transitions."),
     "energetic": ("⚡", "Energetic", "Fast punch-ins, slides & whips, shake on action. For shorts & reels."),
+}
+SAMPLES = {
+    "en": "This is how your video will sound. Every part of your script is read in this voice.",
+    "ur": "آپ کی ویڈیو کی آواز ایسی ہوگی۔ آپ کی اسکرپٹ کا ہر حصہ اسی آواز میں پڑھا جائے گا۔",
+    "hi": "आपकी वीडियो की आवाज़ ऐसी होगी। आपकी स्क्रिप्ट का हर हिस्सा इसी आवाज़ में पढ़ा जाएगा।",
 }
 MOTION_ICON = {"zoom_in": "🔍 zoom in", "zoom_out": "🔭 zoom out", "pan_left": "⬅️ pan left",
                "pan_right": "➡️ pan right", "pan_up": "⬆️ pan up", "pan_down": "⬇️ pan down",
@@ -149,19 +155,23 @@ def mmss(sec: float) -> str:
     return f"{sec // 60}:{sec % 60:02d}"
 
 
-def start_job(name, audio, script, images, lang_label, ai, style) -> Path:
+def start_job(name, audio, script, images, lang_label, ai, style, tts: dict | None = None) -> Path:
     lang, model = LANGS[lang_label]
     job_dir = JOBS / f"{time.strftime('%Y%m%d-%H%M%S')}_{safe_name(name)}"
     (job_dir / "inputs" / "images").mkdir(parents=True)
-    a = job_dir / "inputs" / Path(audio.name).name
-    a.write_bytes(audio.getbuffer())
+    if tts:  # the runner creates this file from the script first
+        a = job_dir / "inputs" / "voice.mp3"
+        _vid, lang, model, lang_label = TTS.VOICES[tts["label"]]
+    else:
+        a = job_dir / "inputs" / Path(audio.name).name
+        a.write_bytes(audio.getbuffer())
     s = job_dir / "inputs" / Path(script.name).name
     s.write_bytes(script.getbuffer())
     for f in images:
         (job_dir / "inputs" / "images" / Path(f.name).name).write_bytes(f.getbuffer())
     job = {"name": name or a.stem, "audio": str(a), "script": str(s), "images": str(job_dir / "inputs" / "images"),
            "language": lang, "model": model, "language_label": lang_label, "ai": ai, "style": style,
-           "status": "starting", "created": time.time(), "n_images": len(images)}
+           "status": "starting", "created": time.time(), "n_images": len(images), "tts": tts}
     (job_dir / "job.json").write_text(json.dumps(job, indent=1), encoding="utf-8")
     launch(job_dir)
     return job_dir
@@ -246,11 +256,22 @@ def steps_for(job_dir: Path, job: dict) -> list[dict]:
     loading = "Loading Whisper model" in ss_log
     made = mp4.exists() and (ready or (not ai and job.get("status") == "done"))
 
-    s = [
-        {"i": "📥", "t": "Files received", "d": f"voice · script · {job.get('n_images', '?')} images", "state": "done"},
+    tts = job.get("tts")
+    s = [{"i": "📥", "t": "Files received",
+          "d": f"{'script' if tts else 'voice · script'} · {job.get('n_images', '?')} images", "state": "done"}]
+    if tts:
+        tlog = read(job_dir / "tts.log")
+        vp = re.findall(r"voice part (\d+)/(\d+)", tlog)
+        s.append({"i": "🎙️", "t": "Creating the voice-over", "d": tts["label"],
+                  "state": "done" if "voice done" in tlog else ("now" if tlog or job.get("status") == "running"
+                                                               else "wait"),
+                  "pct": int(int(vp[-1][0]) * 100 / int(vp[-1][1])) if vp and "voice done" not in tlog else None})
+    voice_ready = (not tts) or "voice done" in read(job_dir / "tts.log")
+    s += [
         {"i": "👂", "t": "Listening to the voice-over",
          "d": "speech → text with word timings" + (" · loading speech model…" if loading and tr is None else ""),
-         "state": "done" if has_words else "now", "pct": None if has_words else tr},
+         "state": "done" if has_words else ("now" if voice_ready else "wait"),
+         "pct": None if has_words else tr},
         {"i": "🧩", "t": "Matching script parts to the voice", "d": "every image gets its exact start time",
          "state": "done" if has_timeline else ("now" if has_words else "wait")},
         {"i": "🎞️", "t": "Making the original video", "d": f"ScriptSync, unchanged · {mp4.name}",
@@ -325,8 +346,9 @@ with st.sidebar:
 # ------------------------------------------------------------------ new video page
 
 if "job" not in st.session_state:
-    st.markdown("<div class='hero'><div class='film'>🎞️</div><h1>Turn voice + script + pictures into a "
-                "finished video</h1><p>Upload three things, press Start. The video is made automatically, then AI "
+    st.markdown("<div class='hero'><div class='film'>🎞️</div><h1>Turn your script + pictures into a "
+                "finished video</h1><p>Add your voice-over (or let the app make one), the script and the pictures, "
+                "press Start. The video is made automatically, then AI "
                 "adds camera moves, transitions and emphasis — and you get both versions to compare.</p></div>",
                 unsafe_allow_html=True)
 
@@ -335,14 +357,44 @@ if "job" not in st.session_state:
                     f"<div class='s'>{sub}</div></div></div>", unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns(3, gap="medium")
+    tts = None
     with c1, st.container(border=True):
-        head(1, "Voice-over", "mp3 · wav · m4a")
-        audio = st.file_uploader("Voice-over", type=AUDIO_TYPES, label_visibility="collapsed")
-        if audio:
-            st.audio(audio)
+        head(1, "Voice-over", "upload yours — or let the app make it")
+        vmode = st.segmented_control("Voice source", ["⬆️ Upload mine", "🎙️ Make it for me"],
+                                     default="⬆️ Upload mine", label_visibility="collapsed")
+        audio = None
+        if vmode == "🎙️ Make it for me":
+            vlabel = st.selectbox("Voice", list(TTS.VOICES), index=0)
+            k1, k2 = st.columns(2)
+            rate = k1.slider("Speed", -30, 40, 0, 5, format="%d%%", help="0 = normal. +10 = a bit faster")
+            pitch = k2.slider("Pitch", -20, 20, 0, 2, format="%d Hz", help="lower = deeper voice")
+            tts = {"label": vlabel, "voice": TTS.VOICES[vlabel][0], "rate": rate, "pitch": pitch}
+            st.markdown("<div class='hint'>Free Microsoft neural voice — reads your script part by part. "
+                        "Needs internet.</div>", unsafe_allow_html=True)
+            if st.button("▶ Hear a sample", width="stretch"):
+                sample = SAMPLES.get(TTS.VOICES[vlabel][1], SAMPLES["en"])
+                if st.session_state.get("_script_bytes"):
+                    tmp = Path(r"E:\tools\tmp") / "preview_script.docx"
+                    tmp.write_bytes(st.session_state["_script_bytes"])
+                    try:
+                        sample = TTS.script_parts(tmp)[0][:400]
+                    except Exception:  # noqa: BLE001
+                        pass
+                with st.spinner("Making a sample…"):
+                    try:
+                        st.session_state["_sample"] = TTS.say(sample, tts["voice"], rate, pitch).read_bytes()
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(f"Could not reach the voice service: {exc}")
+            if st.session_state.get("_sample"):
+                st.audio(st.session_state["_sample"], format="audio/mp3")
+        else:
+            audio = st.file_uploader("Voice-over", type=AUDIO_TYPES, label_visibility="collapsed")
+            if audio:
+                st.audio(audio)
     with c2, st.container(border=True):
         head(2, "Script", ".docx with numbered parts")
         script = st.file_uploader("Script", type=["docx"], label_visibility="collapsed")
+        st.session_state["_script_bytes"] = bytes(script.getbuffer()) if script else None
         st.markdown("<div class='hint'>Parts numbered 1, 2, 3 … — one part per picture.</div>",
                     unsafe_allow_html=True)
         if script:
@@ -365,16 +417,21 @@ if "job" not in st.session_state:
                          format_func=lambda k: f"{STYLE_CARDS[k][0]}  {STYLE_CARDS[k][1]}",
                          captions=[STYLE_CARDS[k][2] for k in STYLE_CARDS])
         s1, s2, s3 = st.columns([2, 2, 3])
-        name = s1.text_input("Video name", value=Path(audio.name).stem if audio else "", placeholder="my-video")
-        lang = s2.selectbox("Voice language", list(LANGS))
+        default_name = Path(audio.name).stem if audio else (Path(script.name).stem if script else "")
+        name = s1.text_input("Video name", value=default_name, placeholder="my-video")
+        if tts:
+            lang = TTS.VOICES[tts["label"]][3]
+            s2.text_input("Voice language", value=lang, disabled=True)
+        else:
+            lang = s2.selectbox("Voice language", list(LANGS))
         ai = s3.toggle("AI enhanced version", value=True, help="Off = only the original ScriptSync video")
 
-    missing = [n for n, v in (("voice-over", audio), ("script", script), ("pictures", images)) if not v]
+    missing = [n for n, v in (("voice-over", audio or tts), ("script", script), ("pictures", images)) if not v]
     if missing:
         st.info("Still needed: " + " · ".join(missing))
     if st.button("▶  Start making the video", type="primary", disabled=bool(missing), width="stretch"):
         with st.spinner("Saving your files…"):
-            st.session_state["job"] = str(start_job(name, audio, script, images, lang, ai, style))
+            st.session_state["job"] = str(start_job(name, audio, script, images, lang, ai, style, tts))
         st.rerun()
     st.stop()
 

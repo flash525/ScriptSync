@@ -53,6 +53,17 @@ def main(job_dir: Path) -> None:
     env = _env()
     _save(job_dir, status="running", runner_pid=os.getpid(), started=time.time())
     try:
+        if job.get("tts"):  # 0) make the voice-over from the script first
+            with open(job_dir / "tts.log", "w", encoding="utf-8", errors="replace") as log0:
+                code = subprocess.call([str(VENV / "python.exe"), str(ROOT / "studio" / "voice.py"), job["script"],
+                                        job["audio"], job["tts"]["voice"], str(job["tts"].get("rate", 0)),
+                                        str(job["tts"].get("pitch", 0))],
+                                       stdout=log0, stderr=subprocess.STDOUT, env=env, cwd=str(ROOT),
+                                       creationflags=NO_WINDOW)
+            if code != 0 or not Path(job["audio"]).exists():
+                _save(job_dir, status="failed", error="Could not create the voice-over (internet needed — see tts log)",
+                      finished=time.time())
+                return
         with open(job_dir / "scriptsync.log", "w", encoding="utf-8", errors="replace") as log1:
             ss = subprocess.Popen([str(VENV / "scriptsync.exe"), "run", "-a", job["audio"], "-s", job["script"],
                                    "-i", job["images"], "-o", str(out), "-e", "mp4", "-m", job["model"],
