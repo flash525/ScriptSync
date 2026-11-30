@@ -204,20 +204,20 @@ def plan_table(job_dir: Path) -> None:
                      "Camera": f"{p['motion']} ({p['intensity']})",
                      "Transition in": p["transition_in"], "Extras": ", ".join(extras), "Look": p["look"],
                      "Mood": p.get("mood", ""), "Decided by": p.get("source", "")})
-    st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.dataframe(rows, hide_index=True, width="stretch")
 
 
 # ------------------------------------------------------------------ sidebar
 
 st.sidebar.title("🎬 ScriptSync Studio")
-if st.sidebar.button("➕ New video", use_container_width=True, type="primary"):
+if st.sidebar.button("➕ New video", width="stretch", type="primary"):
     st.session_state.pop("job", None)
     st.rerun()
 st.sidebar.markdown("**Your videos**")
 for jd in jobs()[:30]:
     j = load(jd)
     icon = {"done": "✅", "failed": "❌"}.get(j.get("status"), "⏳")
-    if st.sidebar.button(f"{icon} {j.get('name', jd.name)}", key=f"j_{jd.name}", use_container_width=True):
+    if st.sidebar.button(f"{icon} {j.get('name', jd.name)}", key=f"j_{jd.name}", width="stretch"):
         st.session_state["job"] = str(jd)
         st.rerun()
 st.sidebar.caption("Work runs in the background — you can close this tab and come back later.")
@@ -249,7 +249,7 @@ if "job" not in st.session_state:
     missing = [n for n, v in (("voice-over", audio), ("script", script), ("images", images)) if not v]
     if missing:
         st.info("Still needed: " + ", ".join(missing))
-    if st.button("▶ Start", type="primary", disabled=bool(missing), use_container_width=True):
+    if st.button("▶ Start", type="primary", disabled=bool(missing), width="stretch"):
         with st.spinner("Saving files…"):
             st.session_state["job"] = str(start_job(name, audio, script, images, lang, ai))
         st.rerun()
@@ -316,9 +316,9 @@ else:
         elif j.get("ai", True):
             st.caption("not made")
     b1, b2 = st.columns(2)
-    if b1.button("📂 Open the video folder", use_container_width=True):
+    if b1.button("📂 Open the video folder", width="stretch"):
         os.startfile(str(out))  # noqa: S606 - local app
-    if enh.exists() and b2.button("📂 Open the AI video folder", use_container_width=True):
+    if enh.exists() and b2.button("📂 Open the AI video folder", width="stretch"):
         os.startfile(str(enh.parent))  # noqa: S606
     st.subheader("What the AI did, scene by scene")
     plan_table(job_dir)
