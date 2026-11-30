@@ -18,6 +18,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import styles
 from .analyze import analyze, scenes_json
 from .director import direct
 from .observer import watch
@@ -52,7 +53,9 @@ def _sources(timeline: dict, scenes, mp4: Path, work: Path) -> list[str]:
     return out
 
 
-def enhance(out_dir: Path, mp4_name: str | None = None, use_ai: bool = True, workers: int | None = None) -> Path:
+def enhance(out_dir: Path, mp4_name: str | None = None, use_ai: bool = True, workers: int | None = None,
+            style_name: str | None = None) -> Path:
+    style = styles.get(style_name)
     t0 = time.time()
     timeline_path = out_dir / "timeline.json"
     tl = json.loads(timeline_path.read_text(encoding="utf-8"))
@@ -65,7 +68,7 @@ def enhance(out_dir: Path, mp4_name: str | None = None, use_ai: bool = True, wor
 
     log.info("2/3 AI director is planning the edit")
     router = Router() if use_ai else None
-    plan, info = direct(scenes, router, use_ai=use_ai)
+    plan, info = direct(scenes, router, use_ai=use_ai, style_name=style_name)
     t_plan = time.time()
 
     st = timeline["settings"]
@@ -75,8 +78,11 @@ def enhance(out_dir: Path, mp4_name: str | None = None, use_ai: bool = True, wor
         tin = p["transition_seconds"]
         tout = plan[i + 1]["transition_seconds"] if i + 1 < len(plan) else 0.0
         job_scenes.append({"start": s.start, "end": s.end, "source": sources[i], "motion": p["motion"],
-                           "intensity": p["intensity"], "focus": p["focus"], "entry": p["entry"],
-                           "punch_times": p["punch_times"], "shake": p["shake"], "look": p["look"],
+                           "amount": p["amount"], "focus": p["focus"], "box": p["subject_box"],
+                           "entry": p["entry"], "pop": style["pop"],
+                           "punch_times": p["punch_times"], "punch": style["punch"],
+                           "punch_secs": style["punch_secs"], "shake": p["shake"], "shake_amp": style["shake"],
+                           "look": p["look"], "grade": style["grade"], "vignette": style["vignette"],
                            "transition": p["transition_in"], "tin": tin, "tout": tout})
     job = {"W": int(st["width"]), "H": int(st["height"]), "fps": int(st.get("fps", 30)),
            "duration": float(timeline["duration"]), "scenes": job_scenes}
@@ -94,7 +100,7 @@ def enhance(out_dir: Path, mp4_name: str | None = None, use_ai: bool = True, wor
 
 def _report(path: Path, plan, info, router, scenes, total, plan_secs, out_mp4) -> None:
     lines = [f"# Enhanced video report", "", f"Output: `{out_mp4.name}`", "",
-             f"- Scenes: {len(scenes)}",
+             f"- Scenes: {len(scenes)}", f"- Style: {info.get('style', '')}",
              f"- Decided by: {', '.join(info['models_used']) or 'rules only (no AI reachable)'}",
              f"- Planning time: {plan_secs:.0f}s, total time: {total:.0f}s", ""]
     if router and router.attempts:
@@ -127,13 +133,15 @@ def main() -> None:
     ap.add_argument("--pid", type=int, help="ScriptSync process id to watch")
     ap.add_argument("--no-ai", action="store_true", help="rules only")
     ap.add_argument("--workers", type=int)
+    ap.add_argument("--style", choices=list(styles.STYLES), default=styles.DEFAULT,
+                    help="subtle (default), cinematic or energetic")
     a = ap.parse_args()
     if a.command in ("watch", "auto"):
         if not a.audio:
             ap.error("--audio is needed to watch")
         watch(a.audio.resolve(), a.out.resolve(), a.mp4, a.pid)
     if a.command in ("enhance", "auto"):
-        enhance(a.out.resolve(), a.mp4, use_ai=not a.no_ai, workers=a.workers)
+        enhance(a.out.resolve(), a.mp4, use_ai=not a.no_ai, workers=a.workers, style_name=a.style)
 
 
 if __name__ == "__main__":

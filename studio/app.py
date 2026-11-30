@@ -1,4 +1,4 @@
-"""ScriptSync Studio — one screen: upload, press Start, watch every step, see both videos.
+"""ScriptSync Studio — upload, press Start, watch every step, compare before/after.
 
 The work runs in a separate background process (studio/runner.py), so closing this
 browser tab does not stop it. Re-open the app any time to see progress and results.
@@ -7,34 +7,100 @@ Run:  streamlit run studio/app.py
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from enhancer import styles as STYLES  # noqa: E402
+
 JOBS = ROOT / "studio_jobs"
 PY = ROOT / ".venv" / "Scripts" / "python.exe"
 AUDIO_TYPES = ["mp3", "wav", "m4a", "aac", "flac", "ogg"]
 IMAGE_TYPES = ["png", "jpg", "jpeg", "webp", "bmp"]
 LANGS = {"English": ("en", "small.en"), "Urdu": ("ur", "small"), "Hindi": ("hi", "small"),
          "Auto-detect": ("auto", "small")}
+STYLE_CARDS = {
+    "subtle": ("🎞️", "Subtle", "Original colours, slow smooth camera, clean cuts. Best for storytelling."),
+    "cinematic": ("🎬", "Cinematic", "Deeper camera moves, soft film look, a few dramatic transitions."),
+    "energetic": ("⚡", "Energetic", "Fast punch-ins, slides & whips, shake on action. For shorts & reels."),
+}
+MOTION_ICON = {"zoom_in": "🔍 zoom in", "zoom_out": "🔭 zoom out", "pan_left": "⬅️ pan left",
+               "pan_right": "➡️ pan right", "pan_up": "⬆️ pan up", "pan_down": "⬇️ pan down",
+               "push_in_fast": "💥 push in", "drift": "🌫️ drift", "static": "⏸ still"}
 
 st.set_page_config(page_title="ScriptSync Studio", page_icon="🎬", layout="wide")
-st.markdown("""<style>
-.step {display:flex; gap:.7rem; align-items:flex-start; padding:.55rem .8rem; border-radius:10px; margin:.25rem 0;
-       border:1px solid rgba(128,128,128,.25);}
-.step.done {background:rgba(34,197,94,.10); border-color:rgba(34,197,94,.45);}
-.step.now  {background:rgba(59,130,246,.12); border-color:rgba(59,130,246,.6);}
-.step.fail {background:rgba(239,68,68,.12); border-color:rgba(239,68,68,.6);}
-.step .ic {font-size:1.25rem; width:1.6rem; text-align:center;}
-.step .t {font-weight:600;} .step .d {opacity:.75; font-size:.9rem;}
-</style>""", unsafe_allow_html=True)
+
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+:root { --acc:#8b5cf6; --acc2:#ec4899; --ok:#22c55e; --run:#38bdf8; --bad:#ef4444; --line:rgba(148,163,184,.18);
+        --card:rgba(255,255,255,.035); }
+html, body, [class*="css"], .stMarkdown, button, input, textarea { font-family: 'Inter', system-ui, sans-serif !important; }
+.block-container { padding-top: 1.6rem; max-width: 1280px; }
+#MainMenu, footer, header [data-testid="stToolbar"] { visibility: hidden; }
+
+.hero { position:relative; overflow:hidden; border-radius:22px; padding:28px 32px; margin-bottom:18px;
+        background: radial-gradient(1200px 300px at 0% 0%, rgba(139,92,246,.35), transparent 60%),
+                    radial-gradient(900px 300px at 100% 100%, rgba(236,72,153,.28), transparent 60%),
+                    linear-gradient(135deg, #12121c, #191428); border:1px solid var(--line); }
+.hero h1 { margin:0; font-size:2.1rem; font-weight:800; letter-spacing:-.02em;
+           background:linear-gradient(90deg,#fff,#c4b5fd 55%,#f9a8d4); -webkit-background-clip:text; color:transparent; }
+.hero p { margin:.35rem 0 0; opacity:.8; font-size:1.02rem; }
+.hero .film { position:absolute; right:26px; top:18px; font-size:64px; opacity:.16; transform:rotate(-8deg); }
+
+.card-h { display:flex; align-items:center; gap:.6rem; margin:.2rem 0 .4rem; }
+.badge { width:30px; height:30px; border-radius:9px; display:grid; place-items:center; font-weight:800;
+         background:linear-gradient(135deg,var(--acc),var(--acc2)); color:#fff; font-size:.95rem; }
+.card-h .t { font-weight:700; font-size:1.08rem; } .card-h .s { opacity:.65; font-size:.88rem; }
+.hint { opacity:.6; font-size:.85rem; margin-top:-.2rem; }
+.okline { color:var(--ok); font-size:.88rem; font-weight:600; }
+
+.tl { position:relative; margin:.4rem 0 0 .2rem; }
+.tl .row { position:relative; display:flex; gap:14px; padding:0 0 16px 0; }
+.tl .row:not(:last-child)::before { content:""; position:absolute; left:15px; top:32px; bottom:0; width:2px;
+        background:var(--line); }
+.tl .row.done:not(:last-child)::before { background:linear-gradient(var(--ok), rgba(34,197,94,.35)); }
+.tl .dot { flex:0 0 32px; height:32px; border-radius:50%; display:grid; place-items:center; font-size:.95rem;
+        border:2px solid var(--line); background:#14151d; z-index:1; }
+.tl .done .dot { border-color:var(--ok); background:rgba(34,197,94,.15); }
+.tl .now .dot { border-color:var(--run); background:rgba(56,189,248,.15); animation:pulse 1.6s infinite; }
+.tl .fail .dot { border-color:var(--bad); background:rgba(239,68,68,.15); }
+.tl .t { font-weight:650; margin-top:4px; } .tl .wait .t { opacity:.45; }
+.tl .d { font-size:.86rem; opacity:.7; margin-top:2px; }
+.tl .ev { font-size:.82rem; opacity:.8; margin-top:4px; line-height:1.5; }
+.bar { height:8px; border-radius:6px; background:rgba(148,163,184,.15); overflow:hidden; margin-top:8px; max-width:420px; }
+.bar > i { display:block; height:100%; background:linear-gradient(90deg,var(--run),var(--acc)); border-radius:6px;
+           transition:width .6s; }
+@keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(56,189,248,.5)} 70%{box-shadow:0 0 0 10px rgba(56,189,248,0)}
+                   100%{box-shadow:0 0 0 0 rgba(56,189,248,0)} }
+
+.chips { display:flex; flex-wrap:wrap; gap:8px; margin:.2rem 0 1rem; }
+.chip { padding:6px 12px; border-radius:999px; border:1px solid var(--line); background:var(--card); font-size:.85rem; }
+.chip b { font-weight:700; }
+.status { display:inline-block; padding:4px 12px; border-radius:999px; font-size:.82rem; font-weight:700; }
+.status.run { background:rgba(56,189,248,.15); color:#7dd3fc; } .status.done { background:rgba(34,197,94,.15); color:#86efac; }
+.status.fail { background:rgba(239,68,68,.15); color:#fca5a5; }
+.vlabel { font-weight:700; margin-bottom:.3rem; } .vlabel span { opacity:.6; font-weight:500; font-size:.85rem; }
+.scene-cap { font-size:.8rem; line-height:1.45; margin-top:-.3rem; }
+.scene-cap .n { font-weight:800; opacity:.9; } .scene-cap .m { opacity:.75; }
+.tag { display:inline-block; padding:1px 7px; border-radius:6px; background:rgba(139,92,246,.18); margin:2px 3px 0 0;
+       font-size:.74rem; }
+section[data-testid="stSidebar"] { background:linear-gradient(180deg,#11121a,#0d0e14); border-right:1px solid var(--line); }
+.side-brand { font-weight:800; font-size:1.2rem; margin:.2rem 0 .6rem; }
+.side-brand span { background:linear-gradient(90deg,#c4b5fd,#f9a8d4); -webkit-background-clip:text; color:transparent; }
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ helpers
@@ -46,11 +112,12 @@ def jobs() -> list[Path]:
 
 
 def load(job_dir: Path) -> dict:
-    try:
-        return json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - file being rewritten
-        time.sleep(0.2)
-        return json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    for _ in range(3):
+        try:
+            return json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - file being rewritten
+            time.sleep(0.2)
+    return {}
 
 
 def read(path: Path) -> str:
@@ -68,7 +135,8 @@ def last_pct(text: str, label: str) -> int | None:
 def pid_alive(pid: int | None) -> bool:
     if not pid:
         return False
-    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     return str(pid) in out
 
 
@@ -76,7 +144,12 @@ def safe_name(name: str) -> str:
     return re.sub(r"[^\w\-]+", "-", name.strip()).strip("-")[:40] or "video"
 
 
-def start_job(name, audio, script, images, lang_label, ai) -> Path:
+def mmss(sec: float) -> str:
+    sec = max(0, int(sec))
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def start_job(name, audio, script, images, lang_label, ai, style) -> Path:
     lang, model = LANGS[lang_label]
     job_dir = JOBS / f"{time.strftime('%Y%m%d-%H%M%S')}_{safe_name(name)}"
     (job_dir / "inputs" / "images").mkdir(parents=True)
@@ -87,16 +160,29 @@ def start_job(name, audio, script, images, lang_label, ai) -> Path:
     for f in images:
         (job_dir / "inputs" / "images" / Path(f.name).name).write_bytes(f.getbuffer())
     job = {"name": name or a.stem, "audio": str(a), "script": str(s), "images": str(job_dir / "inputs" / "images"),
-           "language": lang, "model": model, "language_label": lang_label, "ai": ai, "status": "starting",
-           "created": time.time(), "n_images": len(images)}
+           "language": lang, "model": model, "language_label": lang_label, "ai": ai, "style": style,
+           "status": "starting", "created": time.time(), "n_images": len(images)}
     (job_dir / "job.json").write_text(json.dumps(job, indent=1), encoding="utf-8")
+    launch(job_dir)
+    return job_dir
+
+
+def launch(job_dir: Path, *mode: str) -> None:
+    """Start the background runner, detached: it keeps working when the browser or app closes."""
     flags = 0
     if os.name == "nt":
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-    subprocess.Popen([str(PY), str(ROOT / "studio" / "runner.py"), str(job_dir)], cwd=str(ROOT),
+    subprocess.Popen([str(PY), str(ROOT / "studio" / "runner.py"), str(job_dir), *mode], cwd=str(ROOT),
                      creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return job_dir
+
+
+def remake_job(job_dir: Path, style: str) -> None:
+    path = job_dir / "job.json"
+    job = json.loads(path.read_text(encoding="utf-8"))
+    job.update(style=style, status="starting", ai=True)
+    path.write_text(json.dumps(job, indent=1), encoding="utf-8")
+    launch(job_dir, "remake")
 
 
 def model_events(enh_log: str) -> list[str]:
@@ -104,18 +190,38 @@ def model_events(enh_log: str) -> list[str]:
     for line in enh_log.splitlines():
         m = re.search(r"WARNING (\S+?): (.+?) - trying the next model", line)
         if m:
-            out.append(f"⚠️ {m[1]} — {m[2]}, trying the next one")
+            out.append(f"⚠️ <b>{html.escape(m[1])}</b> — {html.escape(m[2])}, trying the next one")
             continue
-        m = re.search(r"WARNING model (\S+) failed: (.{0,80})", line)
+        m = re.search(r"WARNING model (\S+) failed", line)
         if m:
-            out.append(f"⚠️ {m[1]} — not available, trying the next one")
+            out.append(f"⚠️ <b>{html.escape(m[1])}</b> — not available, trying the next one")
             continue
         m = re.search(r"model (\S+) answered in ([\d.]+)s", line)
         if m:
-            out.append(f"✅ {m[1]} answered ({float(m[2]):.0f}s)")
+            out.append(f"✅ <b>{html.escape(m[1])}</b> answered ({float(m[2]):.0f}s)")
         if "AI director unavailable" in line:
             out.append("ℹ️ No AI reachable for some scenes — rules decided them")
     return out
+
+
+def _clock(line_text: str, pattern: str) -> float | None:
+    """Seconds-of-day of the first log line matching pattern (enhancer log has HH:MM:SS)."""
+    m = re.search(r"(\d\d):(\d\d):(\d\d) [^\n]*" + pattern, line_text)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) if m else None
+
+
+def render_eta(enh_log: str) -> str:
+    start = _clock(enh_log, r"3/3 rendering")
+    marks = re.findall(r"(\d\d):(\d\d):(\d\d) INFO\s+(\d{1,3})%", enh_log)
+    if start is None or not marks:
+        return ""
+    h, m_, s_, pct = marks[-1]
+    now = int(h) * 3600 + int(m_) * 60 + int(s_)
+    pct = int(pct)
+    if pct < 5:
+        return "estimating time…"
+    left = (now - start) / pct * (100 - pct)
+    return f"about {mmss(left)} min left"
 
 
 def steps_for(job_dir: Path, job: dict) -> list[dict]:
@@ -131,127 +237,144 @@ def steps_for(job_dir: Path, job: dict) -> list[dict]:
     rendering = "3/3 rendering" in enh_log
     finished = "done:" in enh_log
     failed = job.get("status") == "failed"
+    ai = job.get("ai", True)
 
     tr = last_pct(ss_log, "Transcribing")
     rd = last_pct(ss_log, "Rendering MP4")
     er = re.findall(r"INFO\s+(\d{1,3})%", enh_log)
     er = int(er[-1]) if er else None
     loading = "Loading Whisper model" in ss_log
+    made = mp4.exists() and (ready or (not ai and job.get("status") == "done"))
 
     s = [
-        {"t": "Files saved", "d": f"voice, script, {job.get('n_images', '?')} images", "state": "done"},
-        {"t": "Listening to the voice-over",
-         "d": "speech-to-text (first time downloads the speech model)" if not has_words else "done",
-         "state": "done" if has_words else "now", "pct": tr if not has_words else None,
-         "extra": "loading speech model…" if loading and tr is None and not has_words else ""},
-        {"t": "Matching script parts to the voice", "d": "each image gets its exact start time",
+        {"i": "📥", "t": "Files received", "d": f"voice · script · {job.get('n_images', '?')} images", "state": "done"},
+        {"i": "👂", "t": "Listening to the voice-over",
+         "d": "speech → text with word timings" + (" · loading speech model…" if loading and tr is None else ""),
+         "state": "done" if has_words else "now", "pct": None if has_words else tr},
+        {"i": "🧩", "t": "Matching script parts to the voice", "d": "every image gets its exact start time",
          "state": "done" if has_timeline else ("now" if has_words else "wait")},
-        {"t": "Making the video (original ScriptSync)", "d": mp4.name,
-         "state": "done" if mp4.exists() and (ready or not job.get("ai", True) and job.get("status") == "done")
-         else ("now" if has_timeline else "wait"), "pct": rd if has_timeline and not ready else None},
+        {"i": "🎞️", "t": "Making the original video", "d": f"ScriptSync, unchanged · {mp4.name}",
+         "state": "done" if made else ("now" if has_timeline else "wait"),
+         "pct": rd if has_timeline and not made else None},
     ]
-    if job.get("ai", True):
+    if ai:
+        style = STYLE_CARDS.get(job.get("style", "subtle"), STYLE_CARDS["subtle"])[1]
         s += [
-            {"t": "AI watching (does not touch anything)", "d": "waits until the video is completely ready",
+            {"i": "👁️", "t": "AI waits for the finished video", "d": "only watches — changes nothing",
              "state": "done" if ready else ("now" if (job_dir / "enhancer.log").exists() else "wait")},
-            {"t": "AI looking at every scene and planning the edit",
-             "d": "zoom, pan, transitions, punch-ins, colour look",
+            {"i": "🧠", "t": "AI studies every scene & plans the edit",
+             "d": f"{style} style · camera moves, transitions, emphasis",
              "state": "done" if rendering else ("now" if planning or ready else "wait"),
              "events": model_events(enh_log)},
-            {"t": "Rendering the enhanced video", "d": f"{audio.stem}_enhanced.mp4",
-             "state": "done" if finished else ("now" if rendering else "wait"), "pct": er if rendering and not finished
-             else None},
+            {"i": "✨", "t": "Rendering the AI-enhanced video", "d": render_eta(enh_log) if rendering and not finished
+             else f"{audio.stem}_enhanced.mp4",
+             "state": "done" if finished else ("now" if rendering else "wait"),
+             "pct": er if rendering and not finished else None},
         ]
-    s.append({"t": "Finished", "d": "", "state": "done" if job.get("status") == "done" else "wait"})
+    s.append({"i": "🏁", "t": "Ready to watch", "d": "", "state": "done" if job.get("status") == "done" else "wait"})
     if failed:
         for x in s:
             if x["state"] == "now":
-                x["state"] = "fail"
-                x["d"] = job.get("error", "stopped")
+                x["state"], x["d"] = "fail", job.get("error", "stopped")
                 break
     return s
 
 
-def draw_steps(steps: list[dict]) -> None:
-    icons = {"done": "✅", "now": "⏳", "wait": "⬜", "fail": "❌"}
-    for x in steps:
-        st.markdown(f"<div class='step {x['state']}'><div class='ic'>{icons[x['state']]}</div>"
-                    f"<div><div class='t'>{x['t']}</div><div class='d'>{x.get('d', '')} "
-                    f"{x.get('extra', '')}</div></div></div>", unsafe_allow_html=True)
-        if x["state"] == "now" and x.get("pct") is not None:
-            st.progress(min(100, x["pct"]) / 100, text=f"{x['pct']}%")
-        if x.get("events") and x["state"] in ("now", "done", "fail"):
-            with st.container(border=False):
-                for e in x["events"][-8:]:
-                    st.caption(e)
-
-
-def plan_table(job_dir: Path) -> None:
-    plan_path = job_dir / "output" / "enhanced" / "plan.json"
-    if not plan_path.exists():
-        return
-    data = json.loads(plan_path.read_text(encoding="utf-8"))
+def timeline_html(steps: list[dict]) -> str:
+    icon = {"done": "✓", "fail": "✕"}
     rows = []
-    for p, s in zip(data["plan"], data["scenes"]):
-        extras = []
-        if p.get("entry") == "pop":
-            extras.append("pop")
-        if p.get("punch_times"):
-            extras.append("punch-in: " + ", ".join(p.get("punch_words", [])))
-        if p.get("shake"):
-            extras.append("shake")
-        rows.append({"Scene": s["index"], "Time": f"{s['start']:.1f}–{s['end']:.1f}s",
-                     "Camera": f"{p['motion']} ({p['intensity']})",
-                     "Transition in": p["transition_in"], "Extras": ", ".join(extras), "Look": p["look"],
-                     "Mood": p.get("mood", ""), "Decided by": p.get("source", "")})
-    st.dataframe(rows, hide_index=True, width="stretch")
+    for x in steps:
+        dot = icon.get(x["state"], x["i"])
+        extra = ""
+        if x["state"] == "now" and x.get("pct") is not None:
+            extra += f"<div class='bar'><i style='width:{min(100, x['pct'])}%'></i></div>" \
+                     f"<div class='d'>{x['pct']}%</div>"
+        if x.get("events") and x["state"] != "wait":
+            extra += "<div class='ev'>" + "<br>".join(x["events"][-6:]) + "</div>"
+        rows.append(f"<div class='row {x['state']}'><div class='dot'>{dot}</div><div>"
+                    f"<div class='t'>{x['i']}&nbsp; {x['t']}</div><div class='d'>{html.escape(x.get('d', ''))}</div>"
+                    f"{extra}</div></div>")
+    return "<div class='tl'>" + "".join(rows) + "</div>"
 
+
+# a job can be opened by link: http://localhost:8504/?job=<folder name>
+_q = st.query_params.get("job")
+if _q and (JOBS / _q / "job.json").exists() and st.session_state.get("_opened_q") != _q:
+    st.session_state["job"] = str(JOBS / _q)
+    st.session_state["_opened_q"] = _q
 
 # ------------------------------------------------------------------ sidebar
 
-st.sidebar.title("🎬 ScriptSync Studio")
-if st.sidebar.button("➕ New video", width="stretch", type="primary"):
-    st.session_state.pop("job", None)
-    st.rerun()
-st.sidebar.markdown("**Your videos**")
-for jd in jobs()[:30]:
-    j = load(jd)
-    icon = {"done": "✅", "failed": "❌"}.get(j.get("status"), "⏳")
-    if st.sidebar.button(f"{icon} {j.get('name', jd.name)}", key=f"j_{jd.name}", width="stretch"):
-        st.session_state["job"] = str(jd)
+with st.sidebar:
+    st.markdown("<div class='side-brand'>🎬 <span>ScriptSync Studio</span></div>", unsafe_allow_html=True)
+    if st.button("＋  New video", width="stretch", type="primary"):
+        st.session_state.pop("job", None)
         st.rerun()
-st.sidebar.caption("Work runs in the background — you can close this tab and come back later.")
+    st.caption("YOUR VIDEOS")
+    for jd in jobs()[:40]:
+        j = load(jd)
+        icon = {"done": "✅", "failed": "❌"}.get(j.get("status"), "⏳")
+        when = datetime.fromtimestamp(j.get("created", jd.stat().st_mtime)).strftime("%d %b %H:%M")
+        if st.button(f"{icon}  {j.get('name', jd.name)}  ·  {when}", key=f"j_{jd.name}", width="stretch"):
+            st.session_state["job"] = str(jd)
+            st.rerun()
+    st.divider()
+    st.caption("Videos are made in the background — close this tab any time and come back later.")
 
 
 # ------------------------------------------------------------------ new video page
 
 if "job" not in st.session_state:
-    st.title("New video")
-    st.write("Put your three things below, then press **Start**. Everything else is automatic: the video is made, "
-             "then AI adds zooms, transitions and effects.")
-    c1, c2 = st.columns(2)
-    with c1:
-        st.subheader("① Voice-over")
-        audio = st.file_uploader("Your narration (mp3, wav, m4a …)", type=AUDIO_TYPES)
-        st.subheader("② Script")
-        script = st.file_uploader("Script .docx with numbered parts (1, 2, 3 …)", type=["docx"])
-    with c2:
-        st.subheader("③ Images")
-        images = st.file_uploader("All images, named by part number: 1.png, 2.png, 3.png …", type=IMAGE_TYPES,
-                                  accept_multiple_files=True)
+    st.markdown("<div class='hero'><div class='film'>🎞️</div><h1>Turn voice + script + pictures into a "
+                "finished video</h1><p>Upload three things, press Start. The video is made automatically, then AI "
+                "adds camera moves, transitions and emphasis — and you get both versions to compare.</p></div>",
+                unsafe_allow_html=True)
+
+    def head(n, title, sub):
+        st.markdown(f"<div class='card-h'><div class='badge'>{n}</div><div><div class='t'>{title}</div>"
+                    f"<div class='s'>{sub}</div></div></div>", unsafe_allow_html=True)
+
+    c1, c2, c3 = st.columns(3, gap="medium")
+    with c1, st.container(border=True):
+        head(1, "Voice-over", "mp3 · wav · m4a")
+        audio = st.file_uploader("Voice-over", type=AUDIO_TYPES, label_visibility="collapsed")
+        if audio:
+            st.audio(audio)
+    with c2, st.container(border=True):
+        head(2, "Script", ".docx with numbered parts")
+        script = st.file_uploader("Script", type=["docx"], label_visibility="collapsed")
+        st.markdown("<div class='hint'>Parts numbered 1, 2, 3 … — one part per picture.</div>",
+                    unsafe_allow_html=True)
+        if script:
+            st.markdown(f"<div class='okline'>✓ {html.escape(script.name)}</div>", unsafe_allow_html=True)
+    with c3, st.container(border=True):
+        head(3, "Pictures", "named 1.png, 2.png, 3.png …")
+        images = st.file_uploader("Pictures", type=IMAGE_TYPES, accept_multiple_files=True,
+                                  label_visibility="collapsed")
         if images:
-            st.caption(f"{len(images)} images selected")
-    st.subheader("④ Settings")
-    s1, s2, s3 = st.columns([2, 2, 3])
-    name = s1.text_input("Video name", value=Path(audio.name).stem if audio else "")
-    lang = s2.selectbox("Voice language", list(LANGS))
-    ai = s3.toggle("AI effects (zoom, transitions, animations)", value=True)
-    missing = [n for n, v in (("voice-over", audio), ("script", script), ("images", images)) if not v]
+            st.markdown(f"<div class='okline'>✓ {len(images)} pictures</div>", unsafe_allow_html=True)
+            thumbs = sorted(images, key=lambda f: [int(x) if x.isdigit() else x
+                                                    for x in re.split(r"(\d+)", f.name)])[:8]
+            cols = st.columns(4)
+            for k, f in enumerate(thumbs):
+                cols[k % 4].image(f, width="stretch")
+
+    with st.container(border=True):
+        head(4, "Edit style", "how strong the AI edit should be")
+        style = st.radio("Edit style", list(STYLE_CARDS), horizontal=True, label_visibility="collapsed",
+                         format_func=lambda k: f"{STYLE_CARDS[k][0]}  {STYLE_CARDS[k][1]}",
+                         captions=[STYLE_CARDS[k][2] for k in STYLE_CARDS])
+        s1, s2, s3 = st.columns([2, 2, 3])
+        name = s1.text_input("Video name", value=Path(audio.name).stem if audio else "", placeholder="my-video")
+        lang = s2.selectbox("Voice language", list(LANGS))
+        ai = s3.toggle("AI enhanced version", value=True, help="Off = only the original ScriptSync video")
+
+    missing = [n for n, v in (("voice-over", audio), ("script", script), ("pictures", images)) if not v]
     if missing:
-        st.info("Still needed: " + ", ".join(missing))
-    if st.button("▶ Start", type="primary", disabled=bool(missing), width="stretch"):
-        with st.spinner("Saving files…"):
-            st.session_state["job"] = str(start_job(name, audio, script, images, lang, ai))
+        st.info("Still needed: " + " · ".join(missing))
+    if st.button("▶  Start making the video", type="primary", disabled=bool(missing), width="stretch"):
+        with st.spinner("Saving your files…"):
+            st.session_state["job"] = str(start_job(name, audio, script, images, lang, ai, style))
         st.rerun()
     st.stop()
 
@@ -260,29 +383,38 @@ if "job" not in st.session_state:
 
 job_dir = Path(st.session_state["job"])
 job = load(job_dir)
-st.title(job.get("name", job_dir.name))
-st.caption(f"{job.get('language_label', '')} voice · AI effects {'on' if job.get('ai', True) else 'off'} · "
-           f"folder: {job_dir}")
+status = job.get("status", "starting")
+pill = {"done": ("done", "Ready"), "failed": ("fail", "Stopped")}.get(status, ("run", "Working…"))
+style_label = STYLE_CARDS.get(job.get("style", "subtle"), STYLE_CARDS["subtle"])
+st.markdown(f"<div class='hero'><div class='film'>🎞️</div><h1>{html.escape(job.get('name', job_dir.name))}</h1>"
+            f"<p><span class='status {pill[0]}'>{pill[1]}</span>&nbsp; {job.get('language_label', '')} voice · "
+            f"{style_label[0]} {style_label[1]} style · AI {'on' if job.get('ai', True) else 'off'}</p></div>",
+            unsafe_allow_html=True)
 
 
-def panel(j: dict) -> bool:
+def panel(j: dict, compact: bool = False) -> bool:
     running = j.get("status") in ("starting", "running")
     if running and j.get("runner_pid") and not pid_alive(j["runner_pid"]):
         j["status"], j["error"] = "failed", "The background process stopped unexpectedly (laptop restarted?)"
         running = False
     t0 = j.get("started") or j.get("created", time.time())
     t1 = j.get("finished") or time.time()
-    left, right = st.columns([3, 2])
-    with left:
-        st.subheader("Progress")
-        draw_steps(steps_for(job_dir, j))
-        st.caption(f"Time: {int((t1 - t0) // 60)} min {int((t1 - t0) % 60)} s")
+    left, right = st.columns([3, 2], gap="large")
+    if compact:
+        with left, st.expander(f"✅ How it was made · {mmss(t1 - t0)} min", expanded=False):
+            st.markdown(timeline_html(steps_for(job_dir, j)), unsafe_allow_html=True)
+    else:
+        with left, st.container(border=True):
+            st.markdown(f"**Progress** &nbsp;<span style='opacity:.6'>· {mmss(t1 - t0)} elapsed</span>",
+                        unsafe_allow_html=True)
+            st.markdown(timeline_html(steps_for(job_dir, j)), unsafe_allow_html=True)
     with right:
-        st.subheader("Details")
-        with st.expander("ScriptSync log", expanded=False):
-            st.code(read(job_dir / "scriptsync.log")[-3000:] or "(empty)")
-        with st.expander("AI enhancer log", expanded=running):
+        with st.expander("🔧 Behind the scenes (logs)", expanded=False):
+            st.markdown("**AI enhancer**")
             st.code(read(job_dir / "enhancer.log")[-3000:] or "(waiting for the video)")
+            st.markdown("**ScriptSync**")
+            st.code(read(job_dir / "scriptsync.log")[-3000:] or "(empty)")
+            st.caption(f"Folder: {job_dir}")
     return running
 
 
@@ -292,33 +424,81 @@ def live() -> None:
         st.rerun(scope="app")   # finished: redraw the page with the videos
 
 
-j = load(job_dir)
-if j.get("status") in ("starting", "running") and (not j.get("runner_pid") or pid_alive(j["runner_pid"])):
+if status in ("starting", "running") and (not job.get("runner_pid") or pid_alive(job["runner_pid"])):
     live()
-else:
-    panel(j)
-    out = job_dir / "output"
-    stem = Path(j["audio"]).stem
-    orig, enh = out / f"{stem}.mp4", out / "enhanced" / f"{stem}_enhanced.mp4"
-    if j.get("status") == "failed":
-        st.error(j.get("error", "Something went wrong — open the logs on the right."))
-    st.divider()
-    st.subheader("Result")
-    v1, v2 = st.columns(2)
-    with v1:
-        st.markdown("**Original (ScriptSync)**")
-        if orig.exists():
-            st.video(str(orig))
-    with v2:
-        st.markdown("**AI enhanced**")
-        if enh.exists():
-            st.video(str(enh))
-        elif j.get("ai", True):
-            st.caption("not made")
-    b1, b2 = st.columns(2)
-    if b1.button("📂 Open the video folder", width="stretch"):
+    st.stop()
+
+out = job_dir / "output"
+stem = Path(job["audio"]).stem
+orig, enh = out / f"{stem}.mp4", out / "enhanced" / f"{stem}_enhanced.mp4"
+plan_path = out / "enhanced" / "plan.json"
+if status == "failed":
+    st.error(job.get("error", "Something went wrong — open the logs below."))
+
+st.markdown("### 🎬 Before / After")
+v1, v2 = st.columns(2, gap="medium")
+with v1, st.container(border=True):
+    st.markdown("<div class='vlabel'>Original <span>· ScriptSync</span></div>", unsafe_allow_html=True)
+    if orig.exists():
+        st.video(str(orig))
+    if st.button("📂 Open folder", key="o1", width="stretch"):
         os.startfile(str(out))  # noqa: S606 - local app
-    if enh.exists() and b2.button("📂 Open the AI video folder", width="stretch"):
-        os.startfile(str(enh.parent))  # noqa: S606
-    st.subheader("What the AI did, scene by scene")
-    plan_table(job_dir)
+with v2, st.container(border=True):
+    st.markdown("<div class='vlabel'>AI enhanced <span>· " + style_label[1] + "</span></div>", unsafe_allow_html=True)
+    if enh.exists():
+        st.video(str(enh))
+        if st.button("📂 Open folder", key="o2", width="stretch"):
+            os.startfile(str(enh.parent))  # noqa: S606
+    else:
+        st.caption("No AI version for this video.")
+
+if orig.exists():
+    with st.container(border=True):
+        st.markdown("<div class='card-h'><div class='badge'>🔁</div><div><div class='t'>Try another style</div>"
+                    "<div class='s'>Re-makes only the AI version (a few minutes) — the original stays as it is"
+                    "</div></div></div>", unsafe_allow_html=True)
+        r1, r2 = st.columns([4, 1])
+        current = job.get("style", "subtle")
+        new_style = r1.radio("Style", list(STYLE_CARDS), horizontal=True, label_visibility="collapsed",
+                             index=list(STYLE_CARDS).index(current) if current in STYLE_CARDS else 0,
+                             format_func=lambda k: f"{STYLE_CARDS[k][0]}  {STYLE_CARDS[k][1]}", key="restyle")
+        if r2.button("🔁 Re-make AI version", type="primary", width="stretch"):
+            remake_job(job_dir, new_style)
+            st.rerun()
+
+panel(job, compact=status == "done")
+
+if plan_path.exists():
+    data = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan, scenes, ai_info = data["plan"], data["scenes"], data.get("ai", {})
+    models = ", ".join(ai_info.get("models_used", [])) or "rules (no AI reachable)"
+    n_punch = sum(1 for p in plan if p.get("punch_times"))
+    n_special = sum(1 for p in plan if p.get("transition_in") not in ("cut",))
+    dur = scenes[-1]["end"] if scenes else 0
+    st.markdown("### 🧠 What the AI decided")
+    st.markdown(f"<div class='chips'><div class='chip'>🎞️ <b>{len(plan)}</b> scenes</div>"
+                f"<div class='chip'>⏱ <b>{mmss(dur)}</b></div>"
+                f"<div class='chip'>🔀 <b>{n_special}</b> soft transitions</div>"
+                f"<div class='chip'>🎯 <b>{n_punch}</b> emphasis zooms</div>"
+                f"<div class='chip'>🤖 decided by <b>{html.escape(models)}</b></div></div>", unsafe_allow_html=True)
+    stills = out / "enhanced" / "stills"
+    per_row = 4
+    for r in range(0, len(plan), per_row):
+        cols = st.columns(per_row, gap="small")
+        for k, (p, s) in enumerate(zip(plan[r:r + per_row], scenes[r:r + per_row])):
+            with cols[k], st.container(border=True):
+                img = stills / f"scene_{s['index']:03d}.jpg"
+                if img.exists():
+                    st.image(str(img), width="stretch")
+                tags = [MOTION_ICON.get(p["motion"], p["motion"])]
+                if p.get("transition_in") and p["transition_in"] != "cut":
+                    tags.append("🔀 " + p["transition_in"].replace("_", " "))
+                if p.get("punch_times"):
+                    tags.append("🎯 “" + html.escape(", ".join(p.get("punch_words", []))) + "”")
+                if p.get("shake"):
+                    tags.append("〰️ shake")
+                mood = html.escape(p.get("mood", ""))
+                st.markdown(f"<div class='scene-cap'><span class='n'>#{s['index']}</span> "
+                            f"<span class='m'>{mmss(s['start'])}–{mmss(s['end'])} · {mood}</span><br>"
+                            + "".join(f"<span class='tag'>{t}</span>" for t in tags) + "</div>",
+                            unsafe_allow_html=True)

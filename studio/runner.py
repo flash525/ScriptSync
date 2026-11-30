@@ -63,7 +63,8 @@ def main(job_dir: Path) -> None:
             if job.get("ai", True):
                 with open(job_dir / "enhancer.log", "w", encoding="utf-8", errors="replace") as log2:
                     enh = subprocess.Popen([str(VENV / "python.exe"), "-m", "enhancer", "auto", "--audio", job["audio"],
-                                            "--out", str(out), "--pid", str(ss.pid)],
+                                            "--out", str(out), "--pid", str(ss.pid),
+                                            "--style", job.get("style", "subtle")],
                                            stdout=log2, stderr=subprocess.STDOUT, env=env, cwd=str(ROOT),
                                            creationflags=NO_WINDOW)
                     _save(job_dir, enhancer_pid=enh.pid)
@@ -81,5 +82,30 @@ def main(job_dir: Path) -> None:
         _save(job_dir, status="failed", error=str(exc), finished=time.time())
 
 
+def remake(job_dir: Path) -> None:
+    """Only the AI part again (new style) on an already finished ScriptSync video."""
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    out = job_dir / "output"
+    _save(job_dir, status="running", runner_pid=os.getpid(), started=time.time(), finished=None, error=None,
+          ai=True)
+    try:
+        with open(job_dir / "enhancer.log", "w", encoding="utf-8", errors="replace") as log2:
+            enh = subprocess.Popen([str(VENV / "python.exe"), "-m", "enhancer", "enhance", "--out", str(out),
+                                    "--style", job.get("style", "subtle")],
+                                   stdout=log2, stderr=subprocess.STDOUT, env=_env(), cwd=str(ROOT),
+                                   creationflags=NO_WINDOW)
+            _save(job_dir, enhancer_pid=enh.pid)
+            code = enh.wait()
+        if code != 0:
+            _save(job_dir, status="failed", error="The AI enhancer stopped (see its log)", finished=time.time())
+        else:
+            _save(job_dir, status="done", finished=time.time())
+    except Exception as exc:  # noqa: BLE001
+        _save(job_dir, status="failed", error=str(exc), finished=time.time())
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    if len(sys.argv) > 2 and sys.argv[2] == "remake":
+        remake(Path(sys.argv[1]).resolve())
+    else:
+        main(Path(sys.argv[1]).resolve())

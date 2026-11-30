@@ -1,8 +1,8 @@
 """AI director: decides the edit for every scene of the finished video.
 
-The AI only chooses from fixed lists (motion, transition, animation, look); the
-renderer applies them. Everything is checked and repaired by rules, and if no AI
-model is reachable the rules make the whole plan.
+The AI only chooses from fixed lists (motion, transition, extras); the chosen STYLE
+limits how strong everything is, and the renderer applies it. Every decision is
+checked and repaired by rules; if no AI model is reachable the rules plan everything.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Optional
 
 from PIL import Image
 
+from . import styles
 from .analyze import Scene
 from .router import NoModelAvailable, Router
 
@@ -25,39 +26,56 @@ MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up", "pan_down",
 TRANSITIONS = ["cut", "crossfade", "dip_black", "flash", "slide_left", "slide_right", "wipe", "zoom_through",
                "whip", "circle"]
 LOOKS = ["neutral", "warm", "cool", "dark", "vivid"]
-ENTRIES = ["none", "pop"]
-
-TRANSITION_SECONDS = {"cut": 0.0, "crossfade": 0.7, "dip_black": 0.8, "flash": 0.35, "slide_left": 0.5,
-                      "slide_right": 0.5, "wipe": 0.6, "zoom_through": 0.55, "whip": 0.35, "circle": 0.7}
 
 BATCH = 6
 
-SYSTEM = """You are a professional YouTube video editor. A narrated video is finished: each scene is one still \
-picture shown while the narrator reads that scene's text. You decide the edit that makes it feel alive and \
-cinematic, like a skilled CapCut editor would, while serving the story.
+MOTION_HELP = {
+    "zoom_in": "slow push toward the subject (focus, tension, revelation)",
+    "zoom_out": "slow pull back (reveal context, ending, loneliness)",
+    "pan_left": "slow travel to the left across a wide picture", "pan_right": "slow travel to the right",
+    "pan_up": "travel up (hope, looking up)", "pan_down": "travel down (sinking, looking down)",
+    "push_in_fast": "quick push in (shock, sudden realisation)", "drift": "barely moving calm float",
+}
+TRANSITION_HELP = {
+    "cut": "same moment / continuing action — the DEFAULT, use it most",
+    "crossfade": "time passes or a soft link between places",
+    "dip_black": "big time jump or new chapter — rare",
+    "flash": "shock, memory, sudden event — rare", "zoom_through": "diving deeper into the story — rare",
+    "slide_left": "quick energetic change of place", "slide_right": "quick energetic change of place",
+    "wipe": "moving on", "whip": "fast energetic jump", "circle": "focus on one specific thing",
+}
 
-For EVERY scene return one JSON object with exactly these keys:
+
+def system_prompt(style: dict) -> str:
+    motions = "\n".join(f"   {m} = {MOTION_HELP[m]}" for m in style["motions"])
+    trans = "\n".join(f"   {t} = {TRANSITION_HELP[t]}" for t in style["transitions"])
+    extras = []
+    if style["pop"]:
+        extras.append('- "entry": "pop" for a punchy arrival (impact, reveal), else "none"')
+    if style["shake"]:
+        extras.append('- "shake": true ONLY for danger, panic or violence, else false')
+    return f"""You are a top YouTube video editor. A narrated video is finished: each scene is one hand-made \
+picture shown while the narrator reads that scene's text. Plan a tasteful edit that makes it feel alive WITHOUT \
+distracting from the story. Restraint is quality: smooth, slow, purposeful camera moves; the picture's \
+composition and the subject must stay fully visible.
+
+For EVERY scene return one JSON object with these keys:
 - "scene": scene number
-- "subject_box": [x0, y0, x1, y1] the most important subject in the picture, fractions 0..1 of width/height
+- "subject_box": [x0, y0, x1, y1] the most important subject (person/object the narration is about), fractions \
+0..1 of width/height. Include the whole subject (whole body/object), not just a face.
 - "mood": 2-4 words
-- "motion": one of %s
-   zoom_in = slow push toward the subject (focus, tension, revelation); zoom_out = reveal context / ending / \
-loneliness; pan_* = travel across wide pictures or follow direction; push_in_fast = shock or sudden realisation; \
-drift = calm gentle float; static = only if movement would hurt
-- "intensity": 0.0-1.0 how strong the motion is (calm 0.2, normal 0.5, dramatic 0.9)
-- "transition_in": how this scene arrives, one of %s
-   cut = fast pace / same moment; crossfade = time passes, soft link; dip_black = new chapter, big time jump, \
-dread; flash = shock, memory, sudden event; slide_*/whip = quick energetic change of place; wipe = moving on; \
-zoom_through = diving deeper; circle = focus on something specific
-- "entry": "pop" for a punchy arrival (impact, reveal, joke), else "none"
-- "punch_words": 0-2 words copied exactly from the scene text that deserve a quick punch-in zoom (strong \
-numbers, names, shocking words); [] if none
-- "shake": true only for danger, panic, violence or loud action
-- "look": one of %s  (colour grade that matches the mood)
+- "motion": one of:
+{motions}
+- "intensity": 0.0-1.0 (calm 0.2, normal 0.5, strong 0.8)
+- "transition_in": how this scene arrives, one of:
+{trans}
+- "punch_words": 0-1 word copied exactly from the scene text that deserves a tiny emphasis zoom (a key number, \
+name or shocking word). Use [] for most scenes.
+{chr(10).join(extras)}
 
-Rules: vary the motions (never the same motion 3 times in a row); most transitions should be cut or crossfade \
-with special ones only where they mean something; keep the subject in frame. Answer with ONLY a JSON array, \
-no other text.""" % (MOTIONS, TRANSITIONS, LOOKS)
+Rules: vary the motions (never the same motion 3 times in a row); alternate zoom_in and zoom_out so the video \
+breathes; at least 60% of transitions must be "cut"; special transitions only where the story really changes. \
+Answer with ONLY a JSON array, no other text."""
 
 
 def _img_url(path: str, size: int = 640) -> str:
@@ -71,23 +89,23 @@ def _img_url(path: str, size: int = 640) -> str:
 
 def _scene_line(s: Scene) -> str:
     return (f"Scene {s.index} ({s.duration:.1f}s, pause before {s.pause_before:.1f}s, "
-            f"{s.words_per_sec:.1f} words/s, picture brightness {s.brightness:.2f}, "
-            f"measured subject centre {s.focus}): \"{s.text}\"")
+            f"{s.words_per_sec:.1f} words/s, measured subject area {s.focus_box}): \"{s.text}\"")
 
 
-def _messages(batch: list[Scene], story: str, with_images: bool) -> list:
+def _messages(batch: list[Scene], story: str, with_images: bool, style: dict) -> list:
+    system = system_prompt(style)
     intro = (f"Whole story for context:\n{story}\n\nNow decide the edit for scenes "
              f"{batch[0].index}-{batch[-1].index}.")
     if not with_images:
         intro += (" You cannot see the pictures; use the text and the measured facts "
-                  "(subject_box: use the measured subject centre).")
-        return [{"role": "system", "content": SYSTEM},
+                  "(subject_box: use the measured subject area).")
+        return [{"role": "system", "content": system},
                 {"role": "user", "content": intro + "\n\n" + "\n".join(_scene_line(s) for s in batch)}]
     parts: list = [{"type": "text", "text": intro}]
     for s in batch:
         parts.append({"type": "text", "text": _scene_line(s)})
         parts.append({"type": "image_url", "image_url": {"url": _img_url(s.still)}})
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": parts}]
+    return [{"role": "system", "content": system}, {"role": "user", "content": parts}]
 
 
 def _parse(text: str, batch: list[Scene]) -> list[dict]:
@@ -113,54 +131,40 @@ def _parse(text: str, batch: list[Scene]) -> list[dict]:
 
 # ----------------------------------------------------------------------------- rules
 
-def _rule_motion(s: Scene, prev: list[str]) -> str:
+def _rule_motion(s: Scene, prev: list[str], style: dict) -> str:
     fx, fy = s.focus
-    if s.words_per_sec > 3.3 and s.duration < 4:
-        options = ["push_in_fast", "zoom_in"]
-    elif s.index == 1:
+    if s.index == 1:
         options = ["zoom_in"]
-    elif abs(fx - 0.5) > 0.12:
+    elif abs(fx - 0.5) > 0.15:
         options = ["pan_right" if fx > 0.5 else "pan_left", "zoom_in"]
-    elif abs(fy - 0.5) > 0.12:
-        options = ["pan_down" if fy > 0.5 else "pan_up", "zoom_out"]
     else:
-        options = ["zoom_in", "zoom_out", "drift"]
-    for o in options + MOTIONS:
-        if prev[-2:] != [o, o] and (not prev or prev[-1] != o):
+        options = ["zoom_out", "zoom_in"] if prev and prev[-1] == "zoom_in" else ["zoom_in", "zoom_out"]
+    for o in options + style["motions"]:
+        o = styles.fit_motion(o, style)
+        if not prev or prev[-1] != o:
             return o
-    return options[0]
+    return styles.fit_motion(options[0], style)
 
 
-def _rule_transition(s: Scene) -> str:
+def _rule_transition(s: Scene, style: dict) -> str:
     if s.index == 1:
         return "cut"
     if s.pause_before >= 1.0:
-        return "dip_black"
-    if s.pause_before >= 0.45:
+        return styles.fit_transition("dip_black", style)
+    if s.pause_before >= 0.6:
         return "crossfade"
-    if s.words_per_sec > 3.0:
-        return "cut"
-    return "crossfade" if s.index % 3 else "slide_left"
+    return "cut"
 
 
-def _rule_look(s: Scene) -> str:
-    if s.brightness < 0.28:
-        return "dark"
-    if s.saturation > 0.45:
-        return "vivid"
-    return "neutral"
+def rule_plan(s: Scene, prev_motions: list[str], style: dict) -> dict:
+    return {"scene": s.index, "subject_box": s.focus_box, "mood": "", "motion": _rule_motion(s, prev_motions, style),
+            "intensity": 0.5, "transition_in": _rule_transition(s, style), "entry": "none", "punch_words": [],
+            "shake": False, "look": "neutral", "source": "rules"}
 
 
-def rule_plan(s: Scene, prev_motions: list[str]) -> dict:
-    return {"scene": s.index, "subject_box": s.focus_box, "mood": "", "motion": _rule_motion(s, prev_motions),
-            "intensity": 0.5, "transition_in": _rule_transition(s), "entry": "none", "punch_words": [],
-            "shake": False, "look": _rule_look(s), "source": "rules"}
-
-
-def _clean(raw: dict, s: Scene, prev_motions: list[str], source: str) -> dict:
-    """Validate one AI decision; anything invalid is replaced by the rule choice."""
-    rule = rule_plan(s, prev_motions)
-    out = dict(rule)
+def _clean(raw: dict, s: Scene, prev_motions: list[str], source: str, style: dict) -> dict:
+    """Validate one AI decision and keep it inside the style's limits."""
+    out = rule_plan(s, prev_motions, style)
     out["source"] = source
     box = raw.get("subject_box")
     try:
@@ -169,52 +173,72 @@ def _clean(raw: dict, s: Scene, prev_motions: list[str], source: str) -> dict:
             out["subject_box"] = [round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)]
     except Exception:  # noqa: BLE001
         pass
-    for key, allowed in (("motion", MOTIONS), ("transition_in", TRANSITIONS), ("look", LOOKS),
-                         ("entry", ENTRIES)):
-        v = str(raw.get(key, "")).strip().lower()
-        if v in allowed:
-            out[key] = v
+    m = str(raw.get("motion", "")).strip().lower()
+    if m in MOTIONS:
+        out["motion"] = styles.fit_motion(m, style)
+    t = str(raw.get("transition_in", "")).strip().lower()
+    if t in TRANSITIONS:
+        out["transition_in"] = styles.fit_transition(t, style)
     try:
         out["intensity"] = round(min(1.0, max(0.0, float(raw.get("intensity", 0.5)))), 2)
     except (TypeError, ValueError):
         pass
     out["mood"] = str(raw.get("mood", ""))[:40]
-    out["shake"] = bool(raw.get("shake", False))
+    out["entry"] = "pop" if style["pop"] and str(raw.get("entry", "")).lower() == "pop" else "none"
+    out["shake"] = bool(style["shake"]) and bool(raw.get("shake", False))
+    lk = str(raw.get("look", "")).strip().lower()
+    out["look"] = lk if lk in LOOKS else "neutral"
     words = raw.get("punch_words") or []
     lower = s.text.lower()
-    out["punch_words"] = [str(w) for w in words if isinstance(w, str) and w.strip() and w.lower() in lower][:2]
+    out["punch_words"] = [str(w) for w in words if isinstance(w, str) and w.strip() and w.lower() in lower][:1]
     if prev_motions[-2:] == [out["motion"]] * 2:
-        out["motion"] = _rule_motion(s, prev_motions)
+        out["motion"] = _rule_motion(s, prev_motions, style)
     return out
 
 
-def _finish(plan: list[dict], scenes: list[Scene]) -> list[dict]:
-    """Global fixes: first scene arrives with a cut (the video fades in), transitions fit the scenes."""
-    # one colour look for the whole video (most common choice) so scenes don't flicker;
-    # scenes the director marked "dark" stay darker
+def _finish(plan: list[dict], scenes: list[Scene], style: dict) -> list[dict]:
+    """Whole-video fixes: limits on rare transitions, punch-in spacing, one colour look."""
     looks = [p["look"] for p in plan]
     main_look = max(set(looks), key=looks.count) if looks else "neutral"
-    for p in plan:
-        p["look"] = "dark" if p["look"] == "dark" else main_look
+    max_dips = max(1, int(len(plan) * style["dip_share"]))
+    dips = 0
     special_run = 0
+    last_punch = -1e9
     for i, (p, s) in enumerate(zip(plan, scenes)):
+        p["look"] = main_look
         if i == 0:
             p["transition_in"] = "cut"
         tr = p["transition_in"]
-        if tr not in ("cut", "crossfade"):
-            special_run += 1
-            if special_run > 2:
+        if tr == "dip_black":
+            if dips >= max_dips or s.pause_before < 0.5:
                 p["transition_in"] = "crossfade"
+            else:
+                dips += 1
+        if p["transition_in"] not in ("cut", "crossfade"):
+            special_run += 1
+            if special_run > 1:
+                p["transition_in"] = "cut"
                 special_run = 0
         else:
             special_run = 0
+        secs = style["seconds"].get(p["transition_in"], 0.0)
         shortest = min(s.duration, scenes[i - 1].duration) if i else s.duration
-        p["transition_seconds"] = round(min(TRANSITION_SECONDS[p["transition_in"]], shortest * 0.35), 2)
+        p["transition_seconds"] = round(min(secs, shortest * 0.3), 2)
         if p["transition_seconds"] < 0.12:
             p["transition_in"], p["transition_seconds"] = "cut", 0.0
         x0, y0, x1, y1 = p["subject_box"]
         p["focus"] = [round((x0 + x1) / 2, 3), round((y0 + y1) / 2, 3)]
-        p["punch_times"] = _punch_times(p["punch_words"], s)
+        lo, hi = style["zoom"]
+        p["amount"] = round(lo + (hi - lo) * p["intensity"], 4)
+        times = []
+        if style["punch"] > 0:
+            for t in _punch_times(p["punch_words"], s):
+                if t - last_punch >= style["punch_gap"]:
+                    times.append(t)
+                    last_punch = t
+        p["punch_times"] = times
+        if not times:
+            p["punch_words"] = []
     return plan
 
 
@@ -228,24 +252,26 @@ def _punch_times(words: list[str], s: Scene) -> list[float]:
             pos = s.text.lower().find(w.lower())
             if pos >= 0:
                 hit = s.start + s.duration * pos / max(1, len(s.text))
-        if hit is not None and s.start + 0.4 < hit < s.end - 0.4 and all(abs(hit - x) > 1.5 for x in times):
+        if hit is not None and s.start + 0.6 < hit < s.end - 1.0 and all(abs(hit - x) > 1.5 for x in times):
             times.append(round(hit, 2))
     return sorted(times)
 
 
-def direct(scenes: list[Scene], router: Optional[Router], use_ai: bool = True) -> tuple[list[dict], dict]:
+def direct(scenes: list[Scene], router: Optional[Router], use_ai: bool = True,
+           style_name: str | None = None) -> tuple[list[dict], dict]:
+    style = styles.get(style_name)
     story = "\n".join(f"{s.index}. {s.text}" for s in scenes)
     if len(story) > 6000:
         story = story[:6000] + " ..."
     plan: list[dict] = []
-    info = {"batches": [], "models_used": []}
+    info = {"batches": [], "models_used": [], "style": style_name or styles.DEFAULT}
     for b in range(0, len(scenes), BATCH):
         batch = scenes[b:b + BATCH]
         answers: dict[int, dict] = {}
         source = "rules"
         if use_ai and router is not None:
             try:
-                items, model = router.ask(lambda m, bt=batch: _messages(bt, story, m.vision),
+                items, model = router.ask(lambda m, bt=batch: _messages(bt, story, m.vision, style),
                                           lambda t, bt=batch: _parse(t, bt))
                 answers = {int(it["scene"]): it for it in items}
                 source = model.name
@@ -258,7 +284,7 @@ def direct(scenes: list[Scene], router: Optional[Router], use_ai: bool = True) -
         for s in batch:
             prev = [p["motion"] for p in plan]
             if s.index in answers:
-                plan.append(_clean(answers[s.index], s, prev, source))
+                plan.append(_clean(answers[s.index], s, prev, source, style))
             else:
-                plan.append(rule_plan(s, prev))
-    return _finish(plan, scenes), info
+                plan.append(rule_plan(s, prev, style))
+    return _finish(plan, scenes, style), info

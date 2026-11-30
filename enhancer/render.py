@@ -16,15 +16,15 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from PIL import Image, ImageChops, ImageEnhance
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter
 
 from .util import ffmpeg
 
 log = logging.getLogger(__name__)
 
 SUPER = 1.5        # scene pictures are prepared 1.5x larger so zooms stay sharp
-FADE_IN = 0.5
-FADE_OUT = 0.9
+FADE_IN = 0.4
+FADE_OUT = 0.8
 
 LOOK = {  # colour, contrast, brightness, (r, g, b) gain, vignette strength
     "neutral": (1.05, 1.04, 1.00, (1.00, 1.00, 1.00), 0.16),
@@ -66,7 +66,8 @@ def _init(job: dict) -> None:
 
 
 def _base(i: int) -> Image.Image:
-    """Scene picture, fitted like the tool does, graded, at SUPER size (cached per worker)."""
+    """Scene picture, fitted like the tool does, at SUPER size (cached per worker).
+    Colours stay original unless the style asks for a grade (then blended by its strength)."""
     if i in _BASES:
         return _BASES[i]
     if len(_BASES) > 3:
@@ -76,18 +77,24 @@ def _base(i: int) -> Image.Image:
     img = Image.open(sc["source"]).convert("RGB")
     bw, bh = int(W * SUPER), int(H * SUPER)
     if img.size != (bw, bh):
+        upscaled = img.width < bw
         img = img.resize((bw, bh), Image.LANCZOS)
-    col, con, bri, gain, _v = LOOK.get(sc["look"], LOOK["neutral"])
-    img = ImageEnhance.Color(img).enhance(col)
-    img = ImageEnhance.Contrast(img).enhance(con)
-    if bri != 1.0:
-        img = ImageEnhance.Brightness(img).enhance(bri)
-    if gain != (1.0, 1.0, 1.0):
-        r, g, b = img.split()
-        r = r.point(lambda v, k=gain[0]: min(255, int(v * k)))
-        g = g.point(lambda v, k=gain[1]: min(255, int(v * k)))
-        b = b.point(lambda v, k=gain[2]: min(255, int(v * k)))
-        img = Image.merge("RGB", (r, g, b))
+        if upscaled:  # keep line art crisp after enlarging
+            img = img.filter(ImageFilter.UnsharpMask(radius=1.6, percent=45, threshold=2))
+    grade = float(sc.get("grade", 0.0))
+    if grade > 0:
+        col, con, bri, gain, _v = LOOK.get(sc["look"], LOOK["neutral"])
+        g = ImageEnhance.Color(img).enhance(col)
+        g = ImageEnhance.Contrast(g).enhance(con)
+        if bri != 1.0:
+            g = ImageEnhance.Brightness(g).enhance(bri)
+        if gain != (1.0, 1.0, 1.0):
+            r, gg, b = g.split()
+            r = r.point(lambda v, k=gain[0]: min(255, int(v * k)))
+            gg = gg.point(lambda v, k=gain[1]: min(255, int(v * k)))
+            b = b.point(lambda v, k=gain[2]: min(255, int(v * k)))
+            g = Image.merge("RGB", (r, gg, b))
+        img = Image.blend(img, g, min(1.0, grade))
     _BASES[i] = img
     return img
 
@@ -111,13 +118,26 @@ def _solid(rgb: tuple) -> Image.Image:
 
 # ---------------------------------------------------------------------- camera
 
+def _glide(p: float) -> float:
+    """Mostly constant speed (like a real camera dolly) with soft ends."""
+    p = _c(p)
+    return 0.75 * p + 0.25 * ease(p)
+
+
+def _keep_in_view(c: float, half: float, lo: float, hi: float) -> float:
+    """Move the view centre so the subject span [lo, hi] stays visible if it can."""
+    if hi - lo >= 2 * half:
+        return (lo + hi) / 2
+    return min(max(c, hi - half), lo + half)
+
+
 def _camera(sc: dict, t: float) -> tuple[float, float, float, float, float]:
     """zoom, centre x, centre y (0..1 of the picture), shake dx, dy (pixels) at time t."""
     t0, t1 = sc["start"], sc["end"]
-    # motion runs over the visible time incl. transition overlaps
+    # the move runs over the whole visible time incl. transition overlaps
     a0, a1 = t0 - sc["tin"] / 2, t1 + sc["tout"] / 2
-    p = ease((t - a0) / max(0.1, a1 - a0))
-    amt = 0.05 + 0.10 * sc["intensity"]
+    p = _glide((t - a0) / max(0.1, a1 - a0))
+    amt = sc["amount"]
     fx, fy = sc["focus"]
     m = sc["motion"]
     z, cx, cy = 1.0, 0.5, 0.5
@@ -128,8 +148,8 @@ def _camera(sc: dict, t: float) -> tuple[float, float, float, float, float]:
         z = 1 + amt * (1 - p)
         cx, cy = 0.5 + (fx - 0.5) * (1 - p), 0.5 + (fy - 0.5) * (1 - p)
     elif m in ("pan_left", "pan_right", "pan_up", "pan_down"):
-        z = 1 + amt + 0.03
-        span = (1 - 1 / z) / 2 * 0.85
+        z = 1 + amt
+        span = (1 - 1 / z) / 2 * 0.9
         s = (p - 0.5) * 2 * span
         if m == "pan_right":
             cx = 0.5 + s
@@ -140,26 +160,35 @@ def _camera(sc: dict, t: float) -> tuple[float, float, float, float, float]:
         else:
             cy = 0.5 - s
     elif m == "push_in_fast":
-        q = ease_out((t - t0) / max(0.4, min(1.6, (t1 - t0) * 0.4)))
-        z = 1 + (amt + 0.07) * q + 0.02 * p
+        q = ease_out((t - t0) / max(0.5, min(1.8, (t1 - t0) * 0.4)))
+        z = 1 + amt * (0.8 * q + 0.2 * p)
         cx, cy = 0.5 + (fx - 0.5) * q, 0.5 + (fy - 0.5) * q
     elif m == "drift":
-        z = 1.035 + 0.025 * p
-        cx, cy = 0.5 + (fx - 0.5) * 0.35 * p, 0.5 + (fy - 0.5) * 0.35 * p
-    if sc["entry"] == "pop":
-        z *= 1 + 0.06 * (1 - ease_out((t - t0) / 0.45))
+        z = 1 + amt * 0.5 + amt * 0.25 * p
+        cx, cy = 0.5 + (fx - 0.5) * 0.3 * p, 0.5 + (fy - 0.5) * 0.3 * p
+    pop = sc.get("pop", 0.0)
+    if pop and sc["entry"] == "pop":
+        z *= 1 + 0.05 * pop * (1 - ease_out((t - t0) / 0.45))
+    rise, hold, fall = sc.get("punch_secs", (0.35, 1.2, 0.9))
     for tp in sc["punch_times"]:
         d = t - tp
-        if -0.02 < d < 1.4:
-            bump = ease_out(d / 0.14) if d < 0.14 else 1.0 if d < 0.7 else 1 - ease((d - 0.7) / 0.7)
-            z *= 1 + 0.07 * bump
-            cx += (fx - cx) * 0.5 * bump
-            cy += (fy - cy) * 0.5 * bump
+        if -0.02 < d < rise + hold + fall:
+            bump = ease(d / rise) if d < rise else 1.0 if d < rise + hold else 1 - ease((d - rise - hold) / fall)
+            z *= 1 + sc.get("punch", 0.03) * bump
+            cx += (fx - cx) * 0.4 * bump
+            cy += (fy - cy) * 0.4 * bump
+    # never crop the subject out of the frame
+    box = sc.get("box")
+    if box:
+        half = 0.5 / z
+        cx = _keep_in_view(cx, half, box[0], box[2])
+        cy = _keep_in_view(cy, half, box[1], box[3])
     dx = dy = 0.0
-    if sc["shake"]:
-        dx = 4.0 * math.sin(2 * math.pi * 1.3 * t) + 2.5 * math.sin(2 * math.pi * 3.1 * t + 1.7)
-        dy = 3.0 * math.sin(2 * math.pi * 1.7 * t + 0.4) + 2.0 * math.sin(2 * math.pi * 2.6 * t + 2.2)
-        z = max(z, 1.025)
+    sh = sc.get("shake_amp", 0.0)
+    if sc["shake"] and sh:
+        dx = sh * (3.0 * math.sin(2 * math.pi * 1.1 * t) + 1.5 * math.sin(2 * math.pi * 2.3 * t + 1.7))
+        dy = sh * (2.2 * math.sin(2 * math.pi * 1.4 * t + 0.4) + 1.2 * math.sin(2 * math.pi * 2.1 * t + 2.2))
+        z = max(z, 1.02)
     return z, cx, cy, dx, dy
 
 
@@ -174,7 +203,8 @@ def _scene_frame(i: int, t: float, extra_zoom: float = 1.0) -> Image.Image:
     x0 = min(bw - vw, max(0.0, cx * bw - vw / 2 - dx * vw / W))
     y0 = min(bh - vh, max(0.0, cy * bh - vh / 2 - dy * vh / H))
     img = base.resize((W, H), Image.BICUBIC, box=(x0, y0, x0 + vw, y0 + vh))
-    return ImageChops.multiply(img, _vignette(LOOK.get(sc["look"], LOOK["neutral"])[4]))
+    v = float(sc.get("vignette", 0.0))
+    return ImageChops.multiply(img, _vignette(v)) if v > 0 else img
 
 
 # ---------------------------------------------------------------------- transitions
