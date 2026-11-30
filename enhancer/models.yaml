@@ -38,8 +38,8 @@ models:
   # --- see the pictures -------------------------------------------------
   - { provider: gemini,      id: gemini-3.8-flash,                         vision: true,  rpm: 5 }
   - { provider: gemini,      id: gemini-3.5-flash,                         vision: true,  rpm: 10 }
-  - { provider: mistral,     id: mistral-medium-latest,                    vision: true,  rpm: 2 }
-  - { provider: mistral,     id: mistral-small-latest,                     vision: true,  rpm: 2 }
+  # paid since Nov 2026 (402 subscription): - { provider: mistral,     id: mistral-medium-latest,                    vision: true,  rpm: 2 }
+  # paid since Nov 2026 (402 subscription): - { provider: mistral,     id: mistral-small-latest,                     vision: true,  rpm: 2 }
   - { provider: zhipu,       id: glm-4v-flash,                             vision: true,  rpm: 10 }   # Chinese, needs free Zhipu key
   - { provider: siliconflow, id: Qwen/Qwen2.5-VL-32B-Instruct,             vision: true,  rpm: 10 }   # Chinese, needs SiliconFlow key
   - { provider: cloudflare,  id: "@cf/meta/llama-4-scout-17b-16e-instruct", vision: true,  rpm: 20 }
