@@ -51,6 +51,22 @@ class NoModelAvailable(RuntimeError):
     pass
 
 
+def _short(msg: str) -> str:
+    """One readable line for the console (full error stays in report.md)."""
+    low = msg.lower()
+    if "503" in msg or "high demand" in low or "overloaded" in low:
+        return "busy right now"
+    if "429" in msg or "rate limit" in low or "quota" in low:
+        return "free limit reached"
+    if "402" in msg or "subscription" in low or "credit" in low:
+        return "needs payment (not free any more)"
+    if "401" in msg or "403" in msg:
+        return "key not accepted"
+    if "timed out" in low or "timeout" in low:
+        return "no answer in time"
+    return msg.splitlines()[0][:120]
+
+
 class Router:
     def __init__(self, path: Optional[Path] = None):
         path = path or Path(__file__).with_name("models.yaml")
@@ -122,7 +138,7 @@ class Router:
                 m.errors.append(msg)
                 self.attempts.append({"model": m.name, "ok": False, "seconds": round(time.time() - t0, 1),
                                       "error": msg})
-                log.warning("model %s failed: %s", m.name, msg)
+                log.warning("%s: %s - trying the next model", m.name, _short(msg))
                 continue
             self.attempts.append({"model": m.name, "ok": True, "seconds": round(time.time() - t0, 1)})
             log.info("model %s answered in %.1fs", m.name, time.time() - t0)
