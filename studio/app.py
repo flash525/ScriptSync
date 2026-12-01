@@ -27,7 +27,16 @@ from studio.editor import editor_page  # noqa: E402
 
 JOBS = ROOT / "studio_jobs"
 PY = ROOT / ".venv" / "Scripts" / "python.exe"
-AUDIO_TYPES = ["mp3", "wav", "m4a", "aac", "flac", "ogg"]
+AUDIO_TYPES = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "mpeg", "mpga", "opus", "webm", "mp4", "wma"]
+PLAIN_AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
+
+
+def audio_filename(name: str) -> str:
+    """'talk.mp3.mpeg' -> 'talk.mp3', 'talk.mpeg' -> 'talk.mp3' (WhatsApp/phone downloads)."""
+    p = Path(Path(name).name)
+    while p.suffix.lower() and p.suffix.lower() not in PLAIN_AUDIO and Path(p.stem).suffix:
+        p = Path(p.stem)
+    return p.name if p.suffix.lower() in PLAIN_AUDIO else p.stem + ".mp3"
 IMAGE_TYPES = ["png", "jpg", "jpeg", "webp", "bmp"]
 LANGS = {"English": ("en", "small.en"), "Urdu": ("ur", "small"), "Hindi": ("hi", "small"),
          "Auto-detect": ("auto", "small")}
@@ -164,7 +173,7 @@ def start_job(name, audio, script, images, lang_label, ai, style, tts: dict | No
         a = job_dir / "inputs" / "voice.mp3"
         _vid, lang, model, lang_label = TTS.VOICES[tts["label"]]
     else:
-        a = job_dir / "inputs" / Path(audio.name).name
+        a = job_dir / "inputs" / audio_filename(audio.name)
         a.write_bytes(audio.getbuffer())
     s = job_dir / "inputs" / Path(script.name).name
     s.write_bytes(script.getbuffer())
@@ -419,7 +428,7 @@ if "job" not in st.session_state:
                          format_func=lambda k: f"{STYLE_CARDS[k][0]}  {STYLE_CARDS[k][1]}",
                          captions=[STYLE_CARDS[k][2] for k in STYLE_CARDS])
         s1, s2, s3 = st.columns([2, 2, 3])
-        default_name = Path(audio.name).stem if audio else (Path(script.name).stem if script else "")
+        default_name = Path(audio_filename(audio.name)).stem if audio else (Path(script.name).stem if script else "")
         name = s1.text_input("Video name", value=default_name, placeholder="my-video")
         if tts:
             lang = TTS.VOICES[tts["label"]][3]
