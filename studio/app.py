@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from enhancer import styles as STYLES  # noqa: E402
 from studio import voice as TTS  # noqa: E402
+from studio.editor import editor_page  # noqa: E402
 
 JOBS = ROOT / "studio_jobs"
 PY = ROOT / ".venv" / "Scripts" / "python.exe"
@@ -338,6 +339,7 @@ with st.sidebar:
         when = datetime.fromtimestamp(j.get("created", jd.stat().st_mtime)).strftime("%d %b %H:%M")
         if st.button(f"{icon}  {j.get('name', jd.name)}  ·  {when}", key=f"j_{jd.name}", width="stretch"):
             st.session_state["job"] = str(jd)
+            st.session_state["mode"] = ""
             st.rerun()
     st.divider()
     st.caption("Videos are made in the background — close this tab any time and come back later.")
@@ -424,7 +426,8 @@ if "job" not in st.session_state:
             s2.text_input("Voice language", value=lang, disabled=True)
         else:
             lang = s2.selectbox("Voice language", list(LANGS))
-        ai = s3.toggle("AI enhanced version", value=True, help="Off = only the original ScriptSync video")
+        ai = s3.toggle("Also make an automatic AI version", value=False,
+                       help="Optional. You can always edit the video yourself (with AI help) after it is made.")
 
     missing = [n for n, v in (("voice-over", audio or tts), ("script", script), ("pictures", images)) if not v]
     if missing:
@@ -441,6 +444,12 @@ if "job" not in st.session_state:
 job_dir = Path(st.session_state["job"])
 job = load(job_dir)
 status = job.get("status", "starting")
+if st.session_state.get("mode") == "edit" and st.session_state.get("edit_job") == str(job_dir):
+    if st.button("← Back to the video page"):
+        st.session_state["mode"] = ""
+        st.rerun()
+    editor_page(job_dir, job, launch)
+    st.stop()
 pill = {"done": ("done", "Ready"), "failed": ("fail", "Stopped")}.get(status, ("run", "Working…"))
 style_label = STYLE_CARDS.get(job.get("style", "subtle"), STYLE_CARDS["subtle"])
 st.markdown(f"<div class='hero'><div class='film'>🎞️</div><h1>{html.escape(job.get('name', job_dir.name))}</h1>"
@@ -491,6 +500,16 @@ orig, enh = out / f"{stem}.mp4", out / "enhanced" / f"{stem}_enhanced.mp4"
 plan_path = out / "enhanced" / "plan.json"
 if status == "failed":
     st.error(job.get("error", "Something went wrong — open the logs below."))
+
+if orig.exists() and status != "running":
+    e1, e2 = st.columns([1, 2])
+    if e1.button("✂️  Edit video", type="primary", width="stretch"):
+        st.session_state["mode"] = "edit"
+        st.session_state["edit_job"] = str(job_dir)
+        st.rerun()
+    e2.markdown("<div class='hint' style='margin-top:.55rem'>Open the editor: timeline, zoom, transitions, effects, "
+                "AI suggestions and AI instructions (text or voice). The original stays safe.</div>",
+                unsafe_allow_html=True)
 
 st.markdown("### 🎬 Before / After")
 v1, v2 = st.columns(2, gap="medium")

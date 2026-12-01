@@ -124,6 +124,15 @@ def _glide(p: float) -> float:
     return 0.75 * p + 0.25 * ease(p)
 
 
+CURVES = {
+    "smooth": _glide,                                   # near-constant speed, soft ends
+    "ease": ease,                                       # slow start, slow end
+    "fast": ease_out,                                   # quick start, settles
+    "slow-start": lambda p: _c(p) ** 2,                 # builds up
+    "linear": _c,
+}
+
+
 def _keep_in_view(c: float, half: float, lo: float, hi: float) -> float:
     """Move the view centre so the subject span [lo, hi] stays visible if it can."""
     if hi - lo >= 2 * half:
@@ -136,7 +145,8 @@ def _camera(sc: dict, t: float) -> tuple[float, float, float, float, float]:
     t0, t1 = sc["start"], sc["end"]
     # the move runs over the whole visible time incl. transition overlaps
     a0, a1 = t0 - sc["tin"] / 2, t1 + sc["tout"] / 2
-    p = _glide((t - a0) / max(0.1, a1 - a0))
+    span = max(0.1, (a1 - a0) * float(sc.get("move_portion", 1.0)))  # <1 = the move finishes earlier (faster)
+    p = CURVES.get(sc.get("curve", "smooth"), _glide)((t - a0) / span)
     amt = sc["amount"]
     fx, fy = sc["focus"]
     m = sc["motion"]
@@ -282,7 +292,8 @@ def _frame(n: int) -> bytes:
     if out is None:
         out = _scene_frame(i, t)
     dur = _JOB["duration"]
-    fade = min(1.0, t / FADE_IN, (dur - t) / FADE_OUT)
+    fi, fo = _JOB.get("fade_in", FADE_IN), _JOB.get("fade_out", FADE_OUT)
+    fade = min(1.0, t / fi if fi > 0 else 1.0, (dur - t) / fo if fo > 0 else 1.0)
     if fade < 1:
         out = Image.blend(_solid((0, 0, 0)), out, max(0.0, ease(fade)))
     return out.tobytes()

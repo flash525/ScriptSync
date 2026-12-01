@@ -115,8 +115,67 @@ def remake(job_dir: Path) -> None:
         _save(job_dir, status="failed", error=str(exc), finished=time.time())
 
 
+def edit_task(job_dir: Path, kind: str) -> None:
+    """Editor jobs in the background: AI recommendations, a fast full preview, or the final export.
+    Status in <output>/edits/task.json, log in <output>/edits/task.log."""
+    import logging
+    out = job_dir / "output"
+    ed = out / "edits"
+    ed.mkdir(exist_ok=True)
+    os.environ.update(_env())
+    sys.path.insert(0, str(ROOT))
+    task_path = ed / "task.json"
+
+    def save(**kw):
+        cur = json.loads(task_path.read_text(encoding="utf-8")) if task_path.exists() else {}
+        cur.update(kw)
+        tmp = task_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cur, indent=1), encoding="utf-8")
+        os.replace(tmp, task_path)
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S",
+                        handlers=[logging.FileHandler(ed / "task.log", mode="w", encoding="utf-8")], force=True)
+    save(kind=kind, status="running", pid=os.getpid(), started=time.time(), error=None, result=None)
+    try:
+        if kind == "recommend":
+            from enhancer.analyze import analyze
+            from enhancer.director import direct
+            from enhancer.editdoc import from_plan_item
+            from enhancer.router import Router
+            tl = json.loads((out / "timeline.json").read_text(encoding="utf-8"))
+            mp4 = out / f"{Path(tl['audio_path']).stem}.mp4"
+            _tl, scenes = analyze(out, mp4, ed)
+            router = Router()
+            plan, info = direct(scenes, router, style_name="subtle")
+            items = [{"index": p["scene"], "fields": from_plan_item(p), "why": p.get("mood", ""),
+                      "source": p.get("source", "")} for p in plan]
+            (ed / "recommendations.json").write_text(json.dumps(
+                {"items": items, "models": info.get("models_used", []), "at": time.time(),
+                 "attempts": router.attempts}, indent=1), encoding="utf-8")
+            save(status="done", finished=time.time(), result="recommendations.json")
+        elif kind in ("preview", "export"):
+            from enhancer.editdoc import render_edit
+            renders = ed / "renders"
+            renders.mkdir(exist_ok=True)
+            if kind == "preview":
+                dest = renders / "preview_full.mp4"
+                render_edit(out, dest, size=(960, 540), fps=24, workers=2, preset="ultrafast", crf=26)
+            else:
+                n = len(list(renders.glob("edited_v*.mp4"))) + 1
+                dest = renders / f"edited_v{n}.mp4"
+                render_edit(out, dest, workers=2)
+                (renders / f"edited_v{n}.json").write_text((ed / "edit.json").read_text(encoding="utf-8"),
+                                                           encoding="utf-8")
+            save(status="done", finished=time.time(), result=str(dest))
+    except Exception as exc:  # noqa: BLE001
+        logging.exception("task failed")
+        save(status="failed", finished=time.time(), error=str(exc)[:500])
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[2] == "remake":
         remake(Path(sys.argv[1]).resolve())
+    elif len(sys.argv) > 3 and sys.argv[2] == "edit":
+        edit_task(Path(sys.argv[1]).resolve(), sys.argv[3])
     else:
         main(Path(sys.argv[1]).resolve())
