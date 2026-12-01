@@ -244,6 +244,29 @@ def render_eta(enh_log: str) -> str:
     return f"about {mmss(left)} min left"
 
 
+def tts_state(job: dict) -> dict:
+    """What the voice-over maker is doing (studio/voice.py writes it)."""
+    if not job.get("tts"):
+        return {}
+    return TTS.read_json(Path(job["audio"]).parent / "_tts" / "state.json", {})
+
+
+def resume_job(job_dir: Path) -> None:
+    path = job_dir / "job.json"
+    job = json.loads(path.read_text(encoding="utf-8"))
+    job.update(status="starting", error=None)
+    path.write_text(json.dumps(job, indent=1), encoding="utf-8")
+    launch(job_dir)
+
+
+def answer_part(job: dict, index: int, action: str, text: str = "") -> None:
+    """The user's answer for a voice part that failed: the background maker picks it up within seconds."""
+    f = Path(job["audio"]).parent / "_tts" / "answers.json"
+    answers = TTS.read_json(f, [])
+    answers.append({"id": f"{time.time():.3f}-{index}", "index": index, "action": action, "text": text})
+    TTS.write_json(f, answers)
+
+
 def steps_for(job_dir: Path, job: dict) -> list[dict]:
     out = job_dir / "output"
     ss_log = read(job_dir / "scriptsync.log")
@@ -269,14 +292,24 @@ def steps_for(job_dir: Path, job: dict) -> list[dict]:
     tts = job.get("tts")
     s = [{"i": "📥", "t": "Files received",
           "d": f"{'script' if tts else 'voice · script'} · {job.get('n_images', '?')} images", "state": "done"}]
+    ts = tts_state(job)
+    voice_ready = (not tts) or (ts.get("state") == "done" and audio.exists())
     if tts:
-        tlog = read(job_dir / "tts.log")
-        vp = re.findall(r"voice part (\d+)/(\d+)", tlog)
-        s.append({"i": "🎙️", "t": "Creating the voice-over", "d": tts["label"],
-                  "state": "done" if "voice done" in tlog else ("now" if tlog or job.get("status") == "running"
-                                                               else "wait"),
-                  "pct": int(int(vp[-1][0]) * 100 / int(vp[-1][1])) if vp and "voice done" not in tlog else None})
-    voice_ready = (not tts) or "voice done" in read(job_dir / "tts.log")
+        d = tts["label"]
+        if ts.get("state") == "waiting_internet":
+            d = f"📡 No internet — waiting, it will continue by itself from part {ts.get('part')}"
+        elif ts.get("state") == "needs_you":
+            d = f"🙋 {len(ts.get('issues', []))} part(s) need your answer — see the left panel. The rest is done."
+        elif ts.get("state") == "joining":
+            d = "joining all parts into one voice-over…"
+        elif ts.get("issues"):
+            d = f"{tts['label']} · {len(ts['issues'])} part(s) had a problem, continuing with the rest"
+        elif ts.get("total") and not voice_ready:
+            d = f"{tts['label']} · part {ts.get('done', 0)}/{ts['total']}"
+        s.append({"i": "🎙️", "t": "Creating the voice-over", "d": d,
+                  "state": "done" if voice_ready else ("now" if ts or job.get("status") == "running" else "wait"),
+                  "pct": int(ts.get("done", 0) * 100 / ts["total"]) if ts.get("total") and not voice_ready
+                  else None})
     s += [
         {"i": "👂", "t": "Listening to the voice-over",
          "d": "speech → text with word timings" + (" · loading speech model…" if loading and tr is None else ""),
@@ -345,11 +378,35 @@ with st.sidebar:
     for jd in jobs()[:40]:
         j = load(jd)
         icon = {"done": "✅", "failed": "❌"}.get(j.get("status"), "⏳")
+        if icon == "⏳" and tts_state(j).get("state") == "needs_you":
+            icon = "🙋"
         when = datetime.fromtimestamp(j.get("created", jd.stat().st_mtime)).strftime("%d %b %H:%M")
         if st.button(f"{icon}  {j.get('name', jd.name)}  ·  {when}", key=f"j_{jd.name}", width="stretch"):
             st.session_state["job"] = str(jd)
             st.session_state["mode"] = ""
             st.rerun()
+    _open = Path(st.session_state["job"]) if st.session_state.get("job") else None
+    _ts = tts_state(load(_open)) if _open and (_open / "job.json").exists() else {}
+    if _ts.get("issues"):
+        st.divider()
+        st.markdown("### 🙋 Needs your help")
+        st.caption("These voice parts did not work. Everything else keeps going. Pick what to do for each:")
+        _job = load(_open)
+        for it in _ts["issues"]:
+            i = it["index"]
+            with st.container(border=True):
+                st.markdown(f"**Part {i}**")
+                st.caption(f"Problem: {it.get('error', '')[:160]}")
+                new = st.text_area("Text", it.get("text", ""), key=f"fix_{i}_{it.get('at')}", height=110)
+                b1, b2 = st.columns(2)
+                if b1.button("🔁 Try again", key=f"retry_{i}_{it.get('at')}", width="stretch", type="primary",
+                             help="Uses the text above (you can change it, e.g. remove odd symbols)"):
+                    answer_part(_job, i, "retry", new if new.strip() != it.get("text", "").strip() else "")
+                    st.toast(f"Part {i}: trying again…")
+                if b2.button("⏭️ Skip", key=f"skip_{i}_{it.get('at')}", width="stretch",
+                             help="A short silence instead — that picture will show only briefly"):
+                    answer_part(_job, i, "skip")
+                    st.toast(f"Part {i}: skipped")
     st.divider()
     st.caption("Videos are made in the background — close this tab any time and come back later.")
 
@@ -485,6 +542,9 @@ def panel(j: dict, compact: bool = False) -> bool:
             st.markdown(timeline_html(steps_for(job_dir, j)), unsafe_allow_html=True)
     with right:
         with st.expander("🔧 Behind the scenes (logs)", expanded=False):
+            if j.get("tts"):
+                st.markdown("**Voice-over**")
+                st.code(read(job_dir / "tts.log")[-2000:] or "(empty)")
             st.markdown("**AI enhancer**")
             st.code(read(job_dir / "enhancer.log")[-3000:] or "(waiting for the video)")
             st.markdown("**ScriptSync**")
@@ -495,8 +555,18 @@ def panel(j: dict, compact: bool = False) -> bool:
 
 @st.fragment(run_every=3)
 def live() -> None:
-    if not panel(load(job_dir)):
-        st.rerun(scope="app")   # finished: redraw the page with the videos
+    j = load(job_dir)
+    ts = tts_state(j)
+    sig = f"{ts.get('state')}|{[x['index'] for x in ts.get('issues', [])]}"
+    changed = st.session_state.get("_tts_sig", sig) != sig
+    st.session_state["_tts_sig"] = sig
+    if ts.get("state") == "waiting_internet":
+        st.info("📡 Internet is off. Nothing is lost — it continues by itself from where it stopped.")
+    elif ts.get("issues"):
+        st.warning(f"🙋 {len(ts['issues'])} voice part(s) need your answer — see **Needs your help** on the left. "
+                   "All other parts keep going.")
+    if not panel(j) or changed:
+        st.rerun(scope="app")   # finished (or the side panel must change): redraw the whole page
 
 
 if status in ("starting", "running") and (not job.get("runner_pid") or pid_alive(job["runner_pid"])):
@@ -508,7 +578,15 @@ stem = Path(job["audio"]).stem
 orig, enh = out / f"{stem}.mp4", out / "enhanced" / f"{stem}_enhanced.mp4"
 plan_path = out / "enhanced" / "plan.json"
 if status == "failed":
-    st.error(job.get("error", "Something went wrong — open the logs below."))
+    st.error(job.get("error") or "Something went wrong — open the logs below.")
+    f1, f2 = st.columns([1, 2])
+    if f1.button("▶️  Resume from where it stopped", type="primary", width="stretch"):
+        resume_job(job_dir)
+        st.rerun()
+    f2.markdown("<div class='hint' style='margin-top:.55rem'>Finished work is kept (e.g. voice parts already made) "
+                "— it only does what is left.</div>", unsafe_allow_html=True)
+if job.get("warning"):
+    st.warning(job["warning"])
 
 if orig.exists() and status != "running":
     e1, e2 = st.columns([1, 2])

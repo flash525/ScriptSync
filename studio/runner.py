@@ -33,6 +33,18 @@ def _save(job_dir: Path, **changes) -> dict:
     return job
 
 
+def _last_error(log: Path) -> str:
+    """The most useful last line of a log, for the app (not a generic guess)."""
+    try:
+        lines = [x.strip() for x in log.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+    except OSError:
+        return "see the log"
+    for x in reversed(lines):
+        if any(w in x for w in ("Error", "error", "failed", "Exception")):
+            return x[:220]
+    return (lines[-1][:220] if lines else "see the log")
+
+
 def _env() -> dict:
     env = dict(os.environ)
     env.update({"HF_HOME": r"E:\tools\hf-cache", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
@@ -51,18 +63,27 @@ def main(job_dir: Path) -> None:
     job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
     out = job_dir / "output"
     env = _env()
-    _save(job_dir, status="running", runner_pid=os.getpid(), started=time.time())
+    _save(job_dir, status="running", runner_pid=os.getpid(), error=None, warning=None, finished=None,
+          started=job.get("started") or time.time(), resumed=time.time() if job.get("started") else None)
     try:
-        if job.get("tts"):  # 0) make the voice-over from the script first
-            with open(job_dir / "tts.log", "w", encoding="utf-8", errors="replace") as log0:
+        tts_state = Path(job["audio"]).parent / "_tts" / "state.json"
+        tts_done = Path(job["audio"]).exists() and '"state": "done"' in (
+            tts_state.read_text(encoding="utf-8") if tts_state.exists() else "")
+        if job.get("tts") and not tts_done:  # 0) make the voice-over from the script first (resumes by itself)
+            _save(job_dir, step="voice")
+            with open(job_dir / "tts.log", "a", encoding="utf-8", errors="replace") as log0:
+                log0.write(f"--- start {time.strftime('%H:%M:%S')}
+")
+                log0.flush()
                 code = subprocess.call([str(VENV / "python.exe"), str(ROOT / "studio" / "voice.py"), job["script"],
                                         job["audio"], job["tts"]["voice"], str(job["tts"].get("rate", 0)),
                                         str(job["tts"].get("pitch", 0))],
                                        stdout=log0, stderr=subprocess.STDOUT, env=env, cwd=str(ROOT),
                                        creationflags=NO_WINDOW)
             if code != 0 or not Path(job["audio"]).exists():
-                _save(job_dir, status="failed", error="Could not create the voice-over (internet needed — see tts log)",
-                      finished=time.time())
+                _save(job_dir, status="failed", finished=time.time(),
+                      error="Could not create the voice-over: " + _last_error(job_dir / "tts.log")
+                      + " — press Resume, finished parts are kept")
                 return
         with open(job_dir / "scriptsync.log", "w", encoding="utf-8", errors="replace") as log1:
             ss = subprocess.Popen([str(VENV / "scriptsync.exe"), "run", "-a", job["audio"], "-s", job["script"],
@@ -82,11 +103,11 @@ def main(job_dir: Path) -> None:
                     enh_code = enh.wait()
             ss_code = ss.wait()
         if ss_code != 0:
-            _save(job_dir, status="failed", error="ScriptSync could not make the video (see its log)",
-                  finished=time.time())
-        elif enh_code != 0:
-            _save(job_dir, status="failed", error="The video was made, but the AI enhancer stopped (see its log)",
-                  finished=time.time())
+            _save(job_dir, status="failed", finished=time.time(),
+                  error="ScriptSync could not make the video: " + _last_error(job_dir / "scriptsync.log"))
+        elif enh_code != 0:  # the original video is fine: don't count the whole job as failed
+            _save(job_dir, status="done", finished=time.time(),
+                  warning="Your video is ready. Only the optional AI version stopped — use 'Try another style' to retry.")
         else:
             _save(job_dir, status="done", finished=time.time())
     except Exception as exc:  # noqa: BLE001
