@@ -72,8 +72,7 @@ def main(job_dir: Path) -> None:
         if job.get("tts") and not tts_done:  # 0) make the voice-over from the script first (resumes by itself)
             _save(job_dir, step="voice")
             with open(job_dir / "tts.log", "a", encoding="utf-8", errors="replace") as log0:
-                log0.write(f"--- start {time.strftime('%H:%M:%S')}
-")
+                log0.write(f"--- start {time.strftime('%H:%M:%S')}\n")
                 log0.flush()
                 code = subprocess.call([str(VENV / "python.exe"), str(ROOT / "studio" / "voice.py"), job["script"],
                                         job["audio"], job["tts"]["voice"], str(job["tts"].get("rate", 0)),
