@@ -213,7 +213,7 @@ def editor_page(job_dir: Path, job: dict, launch) -> None:
     _task_bar(out, task)
 
     # ---------------- main area
-    left, right = st.columns([1.55, 1], gap="large")
+    left, right = st.columns([1.4, 1.1], gap="large")
     with left:
         _preview_box(out, doc, sc, previews, renders)
         _timeline(scenes, sel, doc.get("sounds", []))
@@ -570,12 +570,13 @@ def _sound_label(sid: str) -> str:
 
 
 def _transitions_tab(store, doc: dict, sc: dict, rev: str) -> None:
+    scenes = doc["scenes"]
+    if sc["index"] == 1 and len(scenes) > 1:   # scene 1 has no "arrival": edit the change 1 -> 2
+        sc = scenes[1]
     idx = sc["index"]
     k = f"{idx}_{rev}"
-    scenes = doc["scenes"]
     if idx == 1:
-        st.info("Scene 1 is the start of the video — pick scene 2 or later to choose how it **arrives**. "
-                "The buttons at the bottom work for the whole video.")
+        st.info("This video has only one scene — there is no picture change for a transition.")
     else:
         secs = "" if sc["transition_in"] == "cut" else f" · {sc['transition_seconds']:.2f}s"
         snd = f" · 🔊 {html.escape(_sound_label(sc['transition_sound']))}" if sc.get("transition_sound") else ""
