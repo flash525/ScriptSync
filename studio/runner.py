@@ -184,6 +184,11 @@ def edit_task(job_dir: Path, kind: str) -> None:
                 n = len(list(renders.glob("edited_v*.mp4"))) + 1
                 dest = renders / f"edited_v{n}.mp4"
                 render_edit(out, dest, workers=2)
+                from enhancer.editdoc import EditStore, sound_placements
+                from enhancer.sounds import credits_text
+                credits = credits_text([p["id"] for p in sound_placements(EditStore(out).doc())])
+                if credits:  # CC-BY sounds/music: paste this into the video description
+                    (renders / f"edited_v{n}_credits.txt").write_text(credits + "\n", encoding="utf-8")
                 (renders / f"edited_v{n}.json").write_text((ed / "edit.json").read_text(encoding="utf-8"),
                                                            encoding="utf-8")
             save(status="done", finished=time.time(), result=str(dest))

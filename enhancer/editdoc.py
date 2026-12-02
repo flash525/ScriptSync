@@ -29,11 +29,7 @@ MOTIONS = {
     "push_in_fast": "Fast push-in",
     "drift": "Gentle drift",
 }
-TRANSITIONS = {
-    "cut": "Cut", "crossfade": "Crossfade", "dip_black": "Dip to black", "flash": "Flash (white)",
-    "slide_left": "Slide left", "slide_right": "Slide right", "wipe": "Wipe", "zoom_through": "Zoom through",
-    "whip": "Whip pan", "circle": "Circle reveal",
-}
+from .fx import EFFECT_GROUPS, EFFECTS, TRANSITION_GROUPS, TRANSITIONS  # noqa: E402,F401
 CURVES = {"smooth": "Smooth (steady)", "ease": "Ease in-out", "fast": "Fast start", "slow-start": "Slow start",
           "linear": "Linear"}
 
@@ -42,6 +38,8 @@ DEFAULT_SCENE = {
     "transition_in": "cut", "transition_seconds": 0.5,
     "entry": "none", "shake": 0.0,
     "punch_words": [], "punch_times": [], "punch": 0.04, "punch_hold": 0.8,
+    "effects": [],                     # [{"id", "strength" 0..1, "from" s, "to" s|None}] - seconds inside the scene
+    "transition_sound": "", "transition_sound_vol": 0.8,
 }
 LIMITS = {"amount": (0.0, 0.35), "move_portion": (0.3, 1.0), "transition_seconds": (0.1, 2.0), "shake": (0.0, 1.0),
           "punch": (0.0, 0.2), "punch_hold": (0.2, 3.0)}
@@ -115,7 +113,8 @@ class EditStore:
         tmp.replace(self.hpath)
 
     def doc(self) -> dict:
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        # normalise: edits saved by an older version get the new fields (effects, sounds ...)
+        return normalise(json.loads(self.path.read_text(encoding="utf-8")))
 
     def commit(self, doc: dict, label: str) -> None:
         doc = normalise(doc)
@@ -197,6 +196,25 @@ def normalise(doc: dict) -> dict:
         sc["focus"] = [round(min(1, max(0, float(fx))), 3), round(min(1, max(0, float(fy))), 3)]
         sc["punch_words"] = [str(w) for w in sc["punch_words"] if str(w).strip()][:4]
         sc["punch_times"] = punch_times_for(sc)
+        dur = sc["end"] - sc["start"]
+        effs = []
+        for ef in sc.get("effects") or []:
+            if isinstance(ef, str):
+                ef = {"id": ef}
+            if not isinstance(ef, dict) or ef.get("id") not in EFFECTS:
+                continue
+            fr = round(min(max(0.0, float(ef.get("from") or 0.0)), max(0.0, dur - 0.1)), 2)
+            to = ef.get("to")
+            to = None if to in (None, "") or float(to) >= dur - 0.01 else round(max(fr + 0.1, float(to)), 2)
+            effs.append({"id": ef["id"], "strength": round(min(1.0, max(0.05, float(ef.get("strength", 0.6)))), 2),
+                         "from": fr, "to": to})
+        sc["effects"] = effs[:8]
+        sc["transition_sound_vol"] = round(min(2.0, max(0.0, float(sc.get("transition_sound_vol", 0.8)))), 2)
+        if i == 0:
+            sc["transition_sound"] = ""
+    doc.setdefault("sounds", [])
+    doc["sounds"] = [x for x in doc["sounds"] if isinstance(x, dict) and x.get("sound")]
+    doc.setdefault("music", None)
     return doc
 
 
@@ -249,10 +267,17 @@ def describe(sc: dict) -> str:
         bits.append("pop")
     if sc.get("shake", 0) > 0:
         bits.append("shake")
+    for ef in sc.get("effects") or []:
+        bits.append(EFFECTS.get(ef.get("id"), ef.get("id", "")))
+    if sc.get("transition_sound"):
+        bits.append("🔊")
     return " · ".join(b for b in bits if b)
 
 
 # ------------------------------------------------------------------ AI instructions
+
+TRANSITION_SOUNDS = ["syn-whoosh-soft", "syn-whoosh-fast", "syn-whoosh-deep", "syn-swish-short", "syn-swell-reverse",
+                     "syn-boom", "syn-braam", "syn-glitch", "syn-camera-shutter", "syn-ding-reveal"]
 
 INSTRUCTION_SYSTEM = """You are the editing assistant inside a CapCut-like video editor. The video is a list of \
 scenes; each scene is one still picture shown while the narrator reads its text. The user gives you an \
@@ -266,6 +291,9 @@ Fields you may set per scene (and their allowed values):
 - transition_in: how the scene ARRIVES, one of %s (scene 1 is always cut)
 - transition_seconds: 0.1-2.0
 - entry: "pop" or "none"; shake: 0.0-1.0
+- effects: list of visual effects on the scene, each {"id": one of %s, "strength": 0.1-1.0, "from": seconds into \
+the scene (default 0), "to": seconds or null = to the end}. Setting effects REPLACES the scene's list; [] removes all.
+- transition_sound: sound played at the transition into the scene: "" (none) or one of %s
 - punch_words: list of words copied from the scene text for a quick punch-in zoom; punch: 0.0-0.2 strength; \
 punch_hold: seconds 0.2-3.0
 
@@ -273,7 +301,7 @@ Answer with ONLY JSON:
 {"changes": [{"scenes": [numbers] or "all", "set": {field: value, ...}}], "reply": "one short sentence telling \
 the user what you changed, in the user's language and script — if they wrote Roman Urdu (Urdu in Latin letters) reply in Roman Urdu with Latin letters, never Hindi/Devanagari"}
 If the instruction is unclear, return {"changes": [], "reply": "a short question"}.""" % (
-    list(MOTIONS), list(CURVES), list(TRANSITIONS))
+    list(MOTIONS), list(CURVES), list(TRANSITIONS), list(EFFECTS), TRANSITION_SOUNDS)
 
 
 def instruction_messages(doc: dict, instruction: str, selected: Optional[int]) -> list:
@@ -336,11 +364,68 @@ def to_job(doc: dict, sources: list[str], window: Optional[tuple[float, float]] 
                    "punch_times": [t - a for t in sc["punch_times"]], "punch": sc["punch"],
                    "punch_secs": (0.18, sc["punch_hold"], 0.6), "shake": sc["shake"] > 0, "shake_amp": sc["shake"],
                    "look": "neutral", "grade": 0.0, "vignette": 0.0,
-                   "transition": sc["transition_in"], "tin": min(tin, dur * 0.6), "tout": min(tout, dur * 0.6)})
+                   "transition": sc["transition_in"], "tin": min(tin, dur * 0.6), "tout": min(tout, dur * 0.6),
+                   "effects": [{"id": ef["id"], "strength": ef["strength"],
+                                "t0": sc["start"] - a + ef["from"] - (min(tin, dur * 0.6) / 2 if ef["from"] <= 0 else 0),
+                                "t1": (sc["start"] - a + ef["to"]) if ef.get("to") is not None
+                                else sc["end"] - a + min(tout, dur * 0.6) / 2}
+                               for ef in sc.get("effects", [])]})
     js = [x for x in js if x["end"] > 0 and x["start"] < b - a]
     W, H = size or (doc["W"], doc["H"])
     return {"W": W, "H": H, "fps": fps or doc["fps"], "duration": b - a, "scenes": js,
             "fade_in": doc.get("fade_in", 0.0), "fade_out": doc.get("fade_out", 0.0)}
+
+
+def sound_placements(doc: dict) -> list[dict]:
+    """Every sound in the edit as absolute placements for sounds.mix()."""
+    from .sounds import by_id
+    out = []
+    scenes = doc["scenes"]
+    n = len(scenes)
+    for sc in scenes:
+        sid = sc.get("transition_sound")
+        if sid and sc["index"] > 1:
+            it = by_id(sid)
+            if it:
+                tin = sc["transition_seconds"] if sc["transition_in"] != "cut" else 0.0
+                lead = max(tin / 2, min(0.45, it["duration"] * 0.45))
+                out.append({"path": it["path"], "start": max(0.0, sc["start"] - lead), "id": sid,
+                            "volume": sc.get("transition_sound_vol", 0.8)})
+    for x in doc.get("sounds", []):
+        it = by_id(x["sound"])
+        if not it:
+            continue
+        k = min(n, max(1, int(x.get("scene", 1))))
+        start = scenes[k - 1]["start"] + float(x.get("offset", 0.0))
+        p = {"path": it["path"], "start": start, "volume": float(x.get("volume", 0.8)), "id": x["sound"]}
+        if x.get("until_scene"):
+            u = min(n, max(k, int(x["until_scene"])))
+            p["length"] = max(0.5, scenes[u - 1]["end"] - start)
+            p["fade_in"], p["fade_out"] = float(x.get("fade_in", 0.6)), float(x.get("fade_out", 1.0))
+        out.append(p)
+    m = doc.get("music")
+    if m and m.get("sound"):
+        it = by_id(m["sound"])
+        if it:
+            a = scenes[min(n, max(1, int(m.get("from_scene", 1)))) - 1]["start"]
+            b = scenes[min(n, max(1, int(m.get("to_scene", n)))) - 1]["end"]
+            out.append({"path": it["path"], "start": a, "length": max(1.0, b - a), "id": m["sound"],
+                        "volume": float(m.get("volume", 0.15)), "fade_in": 1.5, "fade_out": 2.5})
+    return out
+
+
+def mixed_audio(doc: dict, out_dir: Path, mp4: Path) -> Path:
+    """The voice-over with all sounds on top (cached), or the original audio if there are no sounds."""
+    from .sounds import mix, placements_key
+    places = sound_placements(doc)
+    if not places:
+        return mp4
+    dest = edit_dir(out_dir) / "audio" / f"mix_{placements_key(places, mp4)}.m4a"
+    if not dest.exists():
+        for old in dest.parent.glob("mix_*.m4a"):
+            old.unlink(missing_ok=True)
+        mix(mp4, places, doc["duration"], dest)
+    return dest
 
 
 def sources_for(doc: dict, out_dir: Path) -> list[str]:
@@ -360,12 +445,13 @@ def render_edit(out_dir: Path, dest: Path, window: Optional[tuple[float, float]]
     tl = json.loads((out_dir / "timeline.json").read_text(encoding="utf-8"))
     mp4 = out_dir / f"{Path(tl['audio_path']).stem}.mp4"
     job = to_job(doc, sources_for(doc, out_dir), window, size, fps)
-    audio = mp4
+    audio = mixed_audio(doc, out_dir, mp4)
+    src_audio = audio
     dest.parent.mkdir(parents=True, exist_ok=True)
     if window:
         audio = dest.with_suffix(".m4a")
         subprocess.run([ffmpeg(), "-v", "error", "-y", "-ss", f"{window[0]:.3f}", "-t", f"{window[1] - window[0]:.3f}",
-                        "-i", str(mp4), "-vn", "-c:a", "aac", "-b:a", "128k", str(audio)], check=True,
+                        "-i", str(src_audio), "-vn", "-c:a", "aac", "-b:a", "128k", str(audio)], check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     dest.parent.mkdir(parents=True, exist_ok=True)
     return render(job, audio, dest, workers=workers, preset=preset, crf=crf)

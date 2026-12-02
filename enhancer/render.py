@@ -214,7 +214,12 @@ def _scene_frame(i: int, t: float, extra_zoom: float = 1.0) -> Image.Image:
     y0 = min(bh - vh, max(0.0, cy * bh - vh / 2 - dy * vh / H))
     img = base.resize((W, H), Image.BICUBIC, box=(x0, y0, x0 + vw, y0 + vh))
     v = float(sc.get("vignette", 0.0))
-    return ImageChops.multiply(img, _vignette(v)) if v > 0 else img
+    if v > 0:
+        img = ImageChops.multiply(img, _vignette(v))
+    if sc.get("effects"):
+        from .fx import apply_effects
+        img = apply_effects(img, sc["effects"], t, int(t * _JOB["fps"]))
+    return img
 
 
 # ---------------------------------------------------------------------- transitions
@@ -232,43 +237,9 @@ def _mask_from_row(row: np.ndarray, H: int) -> Image.Image:
 
 
 def _transition(kind: str, a: float, A, B, i_out: int, i_in: int, t: float) -> Image.Image:
-    W, H = _JOB["W"], _JOB["H"]
-    if kind == "crossfade":
-        return Image.blend(A(), B(), ease(a))
-    if kind == "dip_black":
-        return Image.blend(A(), _solid((0, 0, 0)), ease(a * 2)) if a < 0.5 else             Image.blend(_solid((0, 0, 0)), B(), ease(a * 2 - 1))
-    if kind == "flash":
-        return Image.blend(A(), _solid((255, 255, 255)), ease(a * 2)) if a < 0.5 else             Image.blend(_solid((255, 255, 255)), B(), ease(a * 2 - 1))
-    if kind in ("slide_left", "slide_right", "whip"):
-        e = ease_io3(a) if kind == "whip" else ease(a)
-        off = int(round(e * W))
-        sign = 1 if kind == "slide_right" else -1
-        out = Image.new("RGB", (W, H))
-        out.paste(A(), (sign * off, 0))
-        out.paste(B(), (sign * (off - W), 0))
-        return _hblur(out, math.sin(math.pi * a)) if kind == "whip" else out
-    if kind == "wipe":
-        x = np.arange(W, dtype=np.float32)
-        edge = (-0.1 + 1.2 * ease(a)) * W
-        return Image.composite(B(), A(), _mask_from_row(np.clip((edge - x) / (0.08 * W) + 0.5, 0, 1), H))
-    if kind == "zoom_through":
-        e = ease(a)
-        mix = ease((a - 0.3) / 0.4)
-        if mix <= 0:
-            return _scene_frame(i_out, t, 1 + 0.35 * e * e)
-        if mix >= 1:
-            return _scene_frame(i_in, t, 1.22 - 0.22 * e)
-        return Image.blend(_scene_frame(i_out, t, 1 + 0.35 * e * e), _scene_frame(i_in, t, 1.22 - 0.22 * e), mix)
-    if kind == "circle":
-        fx, fy = _JOB["scenes"][i_in]["focus"]
-        key = ("dist", round(fx, 3), round(fy, 3))
-        if key not in _VIG:
-            y, x = np.ogrid[0:H, 0:W]
-            _VIG[key] = np.sqrt((x - fx * W) ** 2 + (y - fy * H) ** 2).astype(np.float32)
-        r = ease(a) * math.hypot(W, H) * 0.75
-        m = np.clip((r - _VIG[key]) / 40.0 + 0.5, 0, 1)
-        return Image.composite(B(), A(), Image.fromarray((m * 255).astype(np.uint8), "L"))
-    return B() if a >= 0.5 else A()
+    """All transitions live in fx.py; A / B take an optional extra zoom."""
+    from .fx import transition
+    return transition(kind, a, A, B, _JOB["W"], _JOB["H"], seed=i_in * 97)
 
 
 def _frame(n: int) -> bytes:
@@ -286,8 +257,8 @@ def _frame(n: int) -> bytes:
             T = scenes[j]["start"]
             if d > 0 and T - d / 2 <= t < T + d / 2:
                 a = (t - (T - d / 2)) / d
-                out = _transition(scenes[j]["transition"], a, lambda: _scene_frame(j - 1, t),
-                                  lambda: _scene_frame(j, t), j - 1, j, t)
+                out = _transition(scenes[j]["transition"], a, lambda z=1.0: _scene_frame(j - 1, t, z),
+                                  lambda z=1.0: _scene_frame(j, t, z), j - 1, j, t)
                 break
     if out is None:
         out = _scene_frame(i, t)
