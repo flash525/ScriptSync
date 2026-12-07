@@ -66,7 +66,7 @@ async def _say(text: str, voice: str, rate: int, pitch: int, out: Path) -> None:
 
 def say(text: str, voice: str, rate: int = 0, pitch: int = 0, out: Optional[Path] = None, tries: int = 4) -> Path:
     """Speak one piece of text to an mp3 (retries — the free service sometimes hiccups)."""
-    out = out or Path(tempfile.mkstemp(suffix=".mp3", dir=r"E:\tools\tmp")[1])
+    out = out or Path(tempfile.mkstemp(suffix=".mp3")[1])
     for k in range(tries):
         try:
             asyncio.run(_say(text, voice, rate, pitch, out))

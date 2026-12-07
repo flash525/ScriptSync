@@ -20,6 +20,33 @@ Everything runs locally. No API keys are needed. Only the Whisper model is downl
 
 ---
 
+## ⭐ Quick start: ScriptSync Studio (Windows, easiest)
+
+ScriptSync Studio is a one-screen app on top of ScriptSync. It adds:
+
+- an optional AI voice-over made from the script (free Microsoft voices: English, Urdu, Hindi);
+- a CapCut-style editor with 43 transitions, 33 effects and sound effects/background music;
+- undo/redo, and a "Tell AI" box where you type what you want changed.
+
+1. Install **Python 3.12** from <https://www.python.org/downloads/>. During setup, tick **"Add python.exe to PATH"**.
+2. Download this project: the green **Code** button → **Download ZIP**. Unzip it to a folder with no special characters, e.g. `D:\ScriptSync`. If you use git instead: `git clone https://github.com/flash525/ScriptSync.git`.
+3. Double-click **`Start ScriptSync Studio.bat`**.
+   - The **first time** it installs everything, which takes about 10–15 minutes and needs internet.
+   - After that it starts in a few seconds.
+4. The browser opens at <http://localhost:8504>. Keep the black window open while you use the app; you can minimise it.
+5. Upload your voice (or let the app make one from the script), the `.docx` script and the numbered images, then press **Start**.
+   - When the video is ready, press **✂️ Edit video** to add transitions, effects and sounds.
+
+**Optional free AI keys** are used for the "AI version", AI suggestions and "Tell AI". The normal video and the manual editor work without any keys. To add keys:
+
+1. Copy `.env.example` to `.env` in the same folder.
+2. Paste one or more free keys into `.env`. A [Gemini key](https://aistudio.google.com/apikey) or a [Groq key](https://console.groq.com/keys) is enough.
+3. Never share your `.env` file.
+
+**More sounds (optional):** the app has 16 built-in cinematic sounds (whooshes, riser, boom, heartbeat, drone, …). To add your own sound library, put a `catalog.json` library in a `sound-library` folder next to the app, or set `SCRIPTSYNC_SOUND_LIB`.
+
+---
+
 ## 1. Installation
 
 ### Python

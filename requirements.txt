@@ -12,6 +12,11 @@ rich==15.0.0
 PyYAML==6.0.3
 tqdm==4.70.1
 
+# Studio app (voice-over, AI editor, effects, sounds)
+edge-tts==7.3.1
+numpy==2.5.5
+requests==2.34.2
+
 # Review UI
 streamlit==1.65.0
 pandas==3.0.6

@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VENV = ROOT / ".venv" / "Scripts"
-FLASH_ENV = Path(r"E:\flash-ai\.env")
+ENV_FILES = [ROOT / ".env", Path(r"E:\flash-ai\.env")]  # optional free AI keys
 # hidden console for the child programs: no window pops up, and nothing can close it
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -47,11 +47,11 @@ def _last_error(log: Path) -> str:
 
 def _env() -> dict:
     env = dict(os.environ)
-    env.update({"HF_HOME": r"E:\tools\hf-cache", "HF_HUB_DISABLE_SYMLINKS_WARNING": "1",
-                "TMP": r"E:\tools\tmp", "TEMP": r"E:\tools\tmp", "PYTHONIOENCODING": "utf-8",
+    # HF_HOME / TMP come from the launcher (inherited); only fill in safe defaults here
+    env.update({"HF_HUB_DISABLE_SYMLINKS_WARNING": "1", "PYTHONIOENCODING": "utf-8",
                 "ENHANCER_WORKERS": env.get("ENHANCER_WORKERS", "2")})
-    if FLASH_ENV.exists():  # free AI keys from Flash AI (stay on this laptop)
-        for line in FLASH_ENV.read_text(encoding="utf-8").splitlines():
+    for env_file in [f for f in ENV_FILES if f.exists()]:  # free AI keys (stay on this computer)
+        for line in env_file.read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
                 if k.strip().isupper() and v.strip():

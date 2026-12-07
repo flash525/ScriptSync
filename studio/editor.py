@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from enhancer import sounds as SND  # noqa: E402
 
 FX_DIR = ROOT / "studio" / "assets" / "fx"
 
-FLASH_ENV = Path(r"E:\flash-ai\.env")
+ENV_FILES = [Path(__file__).resolve().parents[1] / ".env", Path(r"E:\flash-ai\.env")]  # optional free AI keys
 MOTION_ICON = {"none": "▫️", "zoom_in": "🔍", "zoom_out": "🔭", "pan_left": "⬅️", "pan_right": "➡️", "pan_up": "⬆️",
                "pan_down": "⬇️", "push_in_fast": "💥", "drift": "🌫️"}
 TRANS_ICON = {"cut": "", "crossfade": "◐", "dip_black": "●", "flash": "✦", "slide_left": "⇠", "slide_right": "⇢",
@@ -65,8 +66,10 @@ CSS = """
 # ------------------------------------------------------------------ helpers
 
 def _load_keys() -> None:
-    if FLASH_ENV.exists():
-        for line in FLASH_ENV.read_text(encoding="utf-8").splitlines():
+    for env_file in ENV_FILES:
+        if not env_file.exists():
+            continue
+        for line in env_file.read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
                 if k.strip().isupper() and v.strip():
@@ -149,7 +152,7 @@ def transcribe(audio_bytes: bytes) -> str:
         except Exception:  # noqa: BLE001
             pass
     from faster_whisper import WhisperModel
-    tmp = Path(r"E:\tools\tmp") / "voice_instruction.wav"
+    tmp = Path(tempfile.gettempdir()) / "voice_instruction.wav"
     tmp.write_bytes(audio_bytes)
     model = WhisperModel("small.en", device="cpu", compute_type="int8")
     segs, _ = model.transcribe(str(tmp))

@@ -25,8 +25,10 @@ from .util import ffmpeg
 
 ROOT = Path(__file__).resolve().parents[1]
 SYNTH_DIR = ROOT / "studio" / "assets" / "sfx"
-LIBRARY = Path(os.environ.get("SCRIPTSYNC_SOUND_LIB", r"E:\youtube automation project\.claude\skills"
-                              r"\directing-stickman-videos\assets\b-audio-library"))
+_OWN_LIB = Path(r"E:\youtube automation project\.claude\skills\directing-stickman-videos\assets\b-audio-library")
+# optional extra sound library (catalog.json); without it the built-in cinematic sounds are used
+LIBRARY = Path(os.environ.get("SCRIPTSYNC_SOUND_LIB") or (_OWN_LIB if _OWN_LIB.exists()
+                                                          else Path(__file__).resolve().parents[1] / "sound-library"))
 SR = 44100
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

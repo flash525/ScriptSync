@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import sys
 import time
 from datetime import datetime
@@ -442,7 +443,7 @@ if "job" not in st.session_state:
             if st.button("▶ Hear a sample", width="stretch"):
                 sample = SAMPLES.get(TTS.VOICES[vlabel][1], SAMPLES["en"])
                 if st.session_state.get("_script_bytes"):
-                    tmp = Path(r"E:\tools\tmp") / "preview_script.docx"
+                    tmp = Path(tempfile.gettempdir()) / "preview_script.docx"
                     tmp.write_bytes(st.session_state["_script_bytes"])
                     try:
                         sample = TTS.script_parts(tmp)[0][:400]
